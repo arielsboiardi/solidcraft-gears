@@ -1,7 +1,7 @@
 {
   "id": "solidcraft-gears",
   "name": "Gears",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Involute spur gear generator: module, teeth, pressure angle, face width, bore and profile shift. Builds an editable sketch and features, or just the gear outline to build on, redrawn in place.",
   "capabilities": [
     "commands@0.1"
@@ -13,6 +13,8 @@
         "name": "make-gear",
         "effect": "edit",
         "input_schema": {
+          "title": "Spur gear",
+          "description": "A finished spur gear: tooth, hub, pattern and bore as editable features",
           "type": "object",
           "required": [
             "module",
@@ -86,6 +88,8 @@
         "name": "gear-outline",
         "effect": "edit",
         "input_schema": {
+          "title": "Gear outline",
+          "description": "Only the gear outline, to extrude or sweep yourself; run again with the same name to redraw it in place",
           "type": "object",
           "required": [
             "module",
@@ -130,9 +134,8 @@
             "name": {
               "type": "string",
               "title": "Name",
-              "description": "Sketch '<name> outline' and parameters '<name>_pitch_d' etc. Run again with the same name to redraw that sketch in place.",
-              "default": "gear",
-              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,39}$"
+              "description": "Letters, digits and _. Names the sketch '<name> outline' and the parameters '<name>_pitch_d' etc. Run again with the same name to redraw that sketch in place.",
+              "default": "gear"
             },
             "plane": {
               "type": "string",
@@ -152,6 +155,16 @@
             "kind": "menu",
             "name": "Plugins"
           }
+        ]
+      }
+    ],
+    "ribbon_groups": [
+      {
+        "label": "Gears",
+        "icon": "icons/gears.svg",
+        "entries": [
+          "make-gear",
+          "gear-outline"
         ]
       }
     ],

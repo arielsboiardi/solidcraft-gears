@@ -25,7 +25,7 @@ The release also has a `.sha256` file if you want to check the download.
 
 ## Use
 
-The plugin has two entries: `make-gear` builds a finished spur gear, and `gear-outline` (below) draws only the outline for you to build on. All sizes are millimetres.
+The plugin has two entries: `make-gear` builds a finished spur gear, and `gear-outline` (below) draws only the outline for you to build on. In the app both sit under one **Gears** button in the Model tab's Plugins group, as *Spur gear* and *Gear outline*. All sizes are millimetres.
 
 | Parameter | Default | Meaning |
 |---|---|---|
