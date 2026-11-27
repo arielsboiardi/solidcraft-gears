@@ -1,8 +1,8 @@
 {
   "id": "solidcraft-gears",
   "name": "Gears",
-  "version": "0.1.1",
-  "description": "Involute spur gear generator: module, teeth, pressure angle, face width, bore and profile shift. Builds an editable sketch and features.",
+  "version": "0.2.0",
+  "description": "Involute spur gear generator: module, teeth, pressure angle, face width, bore and profile shift. Builds an editable sketch and features, or just the gear outline to build on, redrawn in place.",
   "capabilities": [
     "commands@0.1"
   ],
@@ -81,6 +81,78 @@
             "name": "Plugins"
           }
         ]
+      },
+      {
+        "name": "gear-outline",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "module",
+            "teeth",
+            "pressure_angle"
+          ],
+          "properties": {
+            "module": {
+              "type": "number",
+              "title": "Module",
+              "description": "Module m. Pitch diameter = module x teeth",
+              "default": 2,
+              "minimum": 0.1,
+              "maximum": 100,
+              "unit": "mm"
+            },
+            "teeth": {
+              "type": "integer",
+              "title": "Teeth",
+              "description": "Number of teeth",
+              "default": 20,
+              "minimum": 8,
+              "maximum": 200
+            },
+            "pressure_angle": {
+              "type": "number",
+              "title": "Pressure angle",
+              "description": "Pressure angle of the tooth flanks",
+              "default": 20,
+              "minimum": 10,
+              "maximum": 30,
+              "unit": "°"
+            },
+            "profile_shift": {
+              "type": "number",
+              "title": "Profile shift",
+              "description": "Profile shift coefficient x; outer diameter = module x (teeth + 2 + 2x)",
+              "default": 0,
+              "minimum": -1,
+              "maximum": 1
+            },
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "description": "Sketch '<name> outline' and parameters '<name>_pitch_d' etc. Run again with the same name to redraw that sketch in place.",
+              "default": "gear",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,39}$"
+            },
+            "plane": {
+              "type": "string",
+              "title": "Plane",
+              "description": "Sketch plane for a new outline; an existing one keeps its plane",
+              "default": "XY",
+              "enum": [
+                "XY",
+                "XZ",
+                "YZ"
+              ]
+            }
+          }
+        },
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Plugins"
+          }
+        ]
       }
     ],
     "commands": [
@@ -91,7 +163,17 @@
       "sketch.line",
       "sketch.arc.three_point",
       "sketch.spline.fit_point",
-      "sketch.finish"
+      "sketch.finish",
+      "sketch.edit",
+      "sketch.inspect",
+      "sketch.delete",
+      "sketch.cancel",
+      "sketch.arc.center_point",
+      "sketch.circle.center",
+      "sketch.pattern.circular",
+      "parameters.add",
+      "parameters.change",
+      "document.inspect"
     ],
     "limits": {
       "fuel": 200000000,

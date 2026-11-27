@@ -25,7 +25,7 @@ The release also has a `.sha256` file if you want to check the download.
 
 ## Use
 
-The plugin has one entry, `make-gear`. All sizes are millimetres.
+The plugin has two entries: `make-gear` builds a finished spur gear, and `gear-outline` (below) draws only the outline for you to build on. All sizes are millimetres.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -55,6 +55,36 @@ where `make.json` is
   "params": {"module": 2, "teeth": 20, "face_width": 10, "bore_diameter": 6}}}]
 ```
 
+## Gear outline: build the gear yourself
+
+The second entry, `gear-outline`, only draws the gear's outline: the whole tooth ring as one closed profile, in a sketch named `<name> outline`, with the pitch circle as construction geometry. You build on it however you like:
+
+- **Spur:** extrude it.
+- **Helical:** sweep it along a straight path with a twist.
+- **Herringbone:** two sweeps from the same outline, up with `+twist` and down with `-twist`, each over half the face width, then one join. Mating gears use opposite hands.
+
+The sweeps are fast because there are no per-tooth booleans: one closed outline gives the whole ring in one feature.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `module` | 2 | Module m (transverse module for a helical gear: normal module / cos β) |
+| `teeth` | 20 | Tooth count z, 8 to 200 |
+| `pressure_angle` | 20 | Pressure angle in degrees, 10 to 30 |
+| `profile_shift` | 0 | Profile shift coefficient x, -1 to 1 |
+| `name` | gear | Names the sketch (`gear outline`) and prefixes the parameters |
+| `plane` | XY | Plane of a new sketch; an existing one keeps its plane |
+
+It also writes the user parameters `<name>_module`, `<name>_teeth`, `<name>_pitch_d`, `<name>_tip_d` and `<name>_root_d`, for your features to use. A helical twist over a face width b at helix angle β is, for example, `b * tan(beta) / (gear_pitch_d / 2) * 1 rad`.
+
+**Changing the gear.** Run `gear-outline` again with the same `name` and new values. It does not make a new sketch: it opens the existing one, clears it and redraws it, so the extrude or sweeps you built on it rebuild with the new gear, and the parameters follow. A few things to know:
+
+- The plugin owns that sketch. Anything you draw in it yourself is deleted on the next run, so put a bore, keyway or spokes in a sketch or feature of their own (the `<name>_` parameters help place them).
+- The outline has no bore on purpose. A second region would make the features on it refer to its curves one by one, and those references break when the sketch is redrawn.
+- A plugin may run for at most 30 s, and that includes rebuilding what comes after the sketch. When those features took long last time (more than about 15 s, scaled up when the tooth count grows), the plugin finishes the sketch without rebuilding them and says so in its reply (`rebuild_deferred`). Roll the timeline to the end to rebuild them. A herringbone joined from two 128-tooth sweeps takes this path.
+- Features that pick individual faces or edges of the teeth (a tip chamfer, say) may not survive a change of tooth count.
+
+Each flank is drawn as 3-point arcs through the involute, as many as it takes to stay within 1 µm of the true curve (one or two for large gears, up to five for small ones). The teeth are repeated with sketch circular patterns, split into several patterns when one would exceed the sketch solver's limit of 4000 unknowns. The cap of 200 teeth comes from the host's limit on the size of a command reply: redrawing reads the whole sketch back.
+
 ## What it builds
 
 - Standard full-depth teeth: addendum 1 m, dedendum 1.25 m, so with no shift the outer diameter is m (z + 2) and the root diameter m (z - 2.5).
@@ -68,9 +98,12 @@ Not modelled: undercut for very small tooth counts (hence the minimum of 8), bac
 
 `cargo test` checks the math (diameters, tooth thickness at the pitch circle, that the profile closes up). `tests/cli_test.py` runs the built plugin through `solidcraft-cli`, saves each design, and measures the result: one closed solid, the tooth count from the number of tip faces, the outer diameter from the largest cylinder, the bore, the face width, and the pitch diameter by cutting a thin ring around d = m z out of the gear and checking that the teeth fill the share of it that the tooth thickness says they should (half, with no shift).
 
+`tests/outline_test.py` does the same for `gear-outline`: it draws an outline, extrudes it, measures the gear (tooth count, tip diameter, the share of the pitch ring the teeth fill), then runs the entry again with another tooth count and checks that the same extrude now gives the new gear, that the timeline is unchanged and that the parameters followed. It also builds the herringbone (two twisted sweeps and a join) at 80 teeth, redraws it at 128 and checks the rebuilt gear.
+
 ```
 ./build.sh
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli python3 tests/cli_test.py
+SOLIDCRAFT_CLI=/path/to/solidcraft-cli python3 tests/outline_test.py
 ```
 
 ## Build
