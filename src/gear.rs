@@ -28,6 +28,11 @@ pub struct Params {
     pub inset: f64,
     /// Largest distance allowed between a flank arc and the true involute, mm.
     pub tolerance: f64,
+    /// Helix angle, degrees: 0 for a spur gear. `make-gear` sweeps the outline with a twist
+    /// instead of extruding it; the module is measured in the gear's plane (transverse).
+    pub helix_deg: f64,
+    /// A right-hand helix (the teeth turn anticlockwise going up +Z, like a right-hand thread).
+    pub right_hand: bool,
     /// The size was given as a pitch diameter (the module is derived from it), which only
     /// changes which field a size error names.
     pub by_pitch_diameter: bool,
@@ -46,6 +51,8 @@ impl Default for Params {
             inset: 0.0,
             tolerance: 1e-3,
             by_pitch_diameter: false,
+            helix_deg: 0.0,
+            right_hand: true,
         }
     }
 }
@@ -78,6 +85,9 @@ pub const MAX_TEETH: u32 = 200;
 pub fn validate(p: &Params) -> Result<(), (String, String)> {
     if !(p.face_width.is_finite() && p.face_width > 0.0) {
         return Err(("face_width".into(), "must be positive".into()));
+    }
+    if !(p.helix_deg.is_finite() && (0.0..=45.0).contains(&p.helix_deg)) {
+        return Err(("helix_angle".into(), "must be between 0 and 45 degrees".into()));
     }
     validate_outline(p)
 }
@@ -538,4 +548,11 @@ mod tests {
         let cw: Vec<bool> = s.segs.iter().filter_map(|g| match g { OSeg::ArcC(_, _, _, cw) => Some(*cw), _ => None }).collect();
         assert_eq!(cw, vec![true, false, true, false]);
     }
+}
+
+/// The overlap (face contact) ratio of a helical gear: how many tooth pitches a tooth wraps
+/// over the face width, b tan(beta) / (pi m). 1 or more keeps a tooth in contact all along the
+/// face.
+pub fn overlap_ratio(p: &Params) -> f64 {
+    p.face_width * p.helix_deg.to_radians().tan() / (std::f64::consts::PI * p.module)
 }

@@ -2,7 +2,7 @@
 
 # SolidCraft Gears
 
-An involute spur gear generator for [SolidCraft](https://github.com/tangency-labs/solidcraft). You give it a module, a tooth count and a face width; it draws the whole gear outline in a sketch and extrudes it, using ordinary SolidCraft commands. What lands in your design is a normal timeline (a sketch, an extrude and a bore), so you can open any of those features afterwards and change them. It is not a mesh.
+An involute spur and helical gear generator for [SolidCraft](https://github.com/tangency-labs/solidcraft). You give it a module, a tooth count and a face width; it draws the whole gear outline in a sketch and sweeps it up the axis (with a twist, for a helical gear), using ordinary SolidCraft commands. What lands in your design is a normal timeline (two sketches, a sweep and a bore), so you can open any of those features afterwards and change them. It is not a mesh.
 
 I wrote the involute math myself from the textbook definitions, and it runs sandboxed as a WebAssembly plugin (`craft:plugin@0.1.0`, capability `commands@0.1`). It needs no files, no network and no clock.
 
@@ -25,12 +25,12 @@ The release also has a `.sha256` file if you want to check the download.
 
 ## Use
 
-The plugin has two entries: `make-gear` builds a finished spur gear, and `gear-outline` (below) draws only the outline for you to build on. In the app both sit under one **Gears** button in the Model tab's Plugins group, as *Solid spur gear* and *Gear outline sketch*. All sizes are millimetres.
+The plugin has two entries: `make-gear` builds a finished spur or helical gear, and `gear-outline` (below) draws only the outline for you to build on. In the app both sit under one **Gears** button in the Model tab's Plugins group, as *Solid gear* and *Gear outline sketch*. All sizes are millimetres.
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `gear` | none | *Gear to change*: a gear picked in the design (its body, or a curve or profile of its sketch); see *Changing a gear* |
-| `name` | a free one | Names the gear's sketch (`<name> profile`), extrude and body (`<name>`), bore (`<name> bore`) and parameters. The dialog proposes `gear`, `gear2` ... whichever is free |
+| `name` | a free one | Names the gear's sketches (`<name> profile`, `<name> path`), sweep and body (`<name>`), bore (`<name> bore`) and parameters. The dialog proposes `gear`, `gear2` ... whichever is free |
 | `size_by` | module | `module` or `pitch_diameter`: which of the two sizes the gear |
 | `module` | 2 | Module m. Pitch diameter is m x z |
 | `pitch_diameter` | 40 | Pitch diameter d, used with `size_by: "pitch_diameter"`; the module is d / z |
@@ -39,15 +39,24 @@ The plugin has two entries: `make-gear` builds a finished spur gear, and `gear-o
 | `bore_diameter` | 0 | Centre hole; 0 means none |
 | `pressure_angle` | 20 | Pressure angle in degrees, 10 to 30 |
 | `profile_shift` | 0 | Profile shift coefficient x, -1 to 1 |
+| `helix_angle` | 0 | Helix angle β in degrees, 0 to 45; 0 is a spur gear. See *Helical gears* below |
+| `hand` | right | `right` or `left`: a right hand turns anticlockwise going up +Z, like a right-hand thread. Mating helical gears have opposite hands |
 | `root_fillet_radius` | standard | Fillet between flank and root circle, mm. The dialog shows the standard radius for the gear (0.3 m, smaller where the gap is narrow) until you type one; 0 also means standard |
 | `inset` | 0 | Offsets the whole profile inwards by this much (a clearance, for printing say), at most 0.2 m; see below |
 | `flank_tolerance` | 0.001 | How close the flank arcs keep to the true involute, mm |
 
-In the dialog, *Size by* picks which of module and pitch diameter you type; the other is greyed out and recomputed as you type, also when you change the tooth count. The tooth count shows the pitch, outer and root diameters it gives, the fillet field shows the standard radius as its value, and the inset field the largest inset for the module. The last three fields sit in a collapsible *Root and fit* section. From a script, give `size_by: "pitch_diameter"` with a pitch diameter; without it the module is used.
+In the dialog, *Size by* picks which of module and pitch diameter you type; the other is greyed out and recomputed as you type, also when you change the tooth count. The tooth count shows the pitch, outer and root diameters it gives, the fillet field shows the standard radius as its value, and the inset field the largest inset for the module. The last three fields sit in a collapsible *Root and fit* section; *Helix angle* and *Hand* follow the face width, and *Hand* is greyed out while the angle is 0. From a script, give `size_by: "pitch_diameter"` with a pitch diameter; without it the module is used.
 
 **Inset.** With an inset, the sketch keeps the true outline as construction geometry and the profile is its offset inwards: every tip, flank and root moves in by the inset, and the root fillets grow by it. The offset is an ordinary sketch offset whose dimension is the sketch parameter `<name>_inset`, so you can see the nominal gear and change the clearance afterwards, in the sketch or the parameters table.
 
-The gear sits on the XY plane, centred on the origin, extruded up along +Z. The reply gives the pitch, base, outer and root diameters.
+The gear sits on the XY plane, centred on the origin, built up along +Z. The reply gives the pitch, base, outer and root diameters.
+
+**Sweep and helical gears.** Every gear is the outline swept up +Z, a spur gear with no twist. A sweep with no twist makes exactly the body an extrude would (same volume, same faces), but the kernel builds it 25 to 45 % faster (SolidCraft 0.51), and a gear can change between spur and helical in place. The path is its own sketch, `<name> path` on YZ: a line up the axis whose length is `<name>_face_width`, with the helix beside it as a construction line of the same length at the angle `<name>_helix_angle` (the tooth's lean; at 0 it lies on the axis). The sweep's twist is `<name>_twist` = `<name>_face_width * tan(<name>_helix_angle) / <name>_pitch_r * 1 rad`, negative for a left hand, so changing the face width or helix angle in the parameters reshapes the gear without the plugin. A twisted sweep keeps the cross-section, so the helical gear has the spur gear's volume; at 200 teeth it builds in about 6.5 s.
+
+- **Module:** it is measured in the gear's plane (the transverse module). Catalogues give helical gears a normal module m<sub>n</sub>, measured square to the teeth: enter m<sub>n</sub> / cos β.
+- **Overlap:** the helix angle field shows the overlap ratio b tan β / (π m), how many tooth pitches a tooth wraps over the face width, and the face width that makes it 1. At 1 or more a tooth is always in contact along the face, but a thin gear needs a steep angle for it, and the axial thrust grows with tan β; 15 to 20° with an overlap below 1 is common.
+- **Spur and helical:** set the helix angle to 0 or above, in the dialog or as `<name>_helix_angle`, and the same gear changes. A gear made before 0.7.0 is an extrude and stays spur: give a new name for a helical one.
+- **Herringbone:** not an option of `make-gear`. Joining two opposite helical halves into one body is a single boolean that takes about 12 s at 80 teeth and more for larger gears, beyond what a plugin run may take. Build one from `gear-outline` (below).
 
 **Parameters.** The plugin writes no user parameters. The gear's values are parameters of its own sketch and features, in the Parameters window under the sketch, each with a comment saying what it is:
 
@@ -61,8 +70,10 @@ The gear sits on the XY plane, centred on the origin, extruded up along +Z. The 
 | `<name>_tip_r` | the tip circle | `<name>_pitch_r + (1 + x) * <name>_module` |
 | `<name>_root_r` | the root circle | `<name>_pitch_r - (1.25 - x) * <name>_module` |
 | `<name>_inset` | the sketch's offset | The inset, when there is one. Editing it changes the clearance |
-| `<name>_face_width` | the extrude (`make-gear`) | The face width; the bore's depth follows it |
+| `<name>_face_width` | the path sketch (`make-gear`) | The face width; the bore's depth follows it |
 | `<name>_bore_r` | the bore (`make-gear`) | The bore's radius |
+| `<name>_helix_angle` | the path sketch (`make-gear`) | The helix angle β, 0 for a spur gear |
+| `<name>_twist` | the sweep (`make-gear`) | The twist, worked out from the face width, helix angle and pitch radius |
 
 Use them in your own expressions: a helical twist, a mating gear's centre distance (`a_pitch_r + b_pitch_r`), a feature placed at the root circle. The first seven record the gear and move only its construction geometry: the teeth are fixed curves, so to change the teeth run the plugin on the gear. Its dialog starts from these parameters, so a value edited in the Parameters window is what the dialog proposes. The root fillet carries a reference dimension, which shows its radius but drives nothing.
 
@@ -94,7 +105,7 @@ where `make.json` is
 The second entry, `gear-outline`, only draws the gear's outline: the whole tooth ring as one closed profile, in a sketch named `<name> outline`, with the pitch, base, tip and root circles as construction geometry. You build on it however you like:
 
 - **Spur:** extrude it.
-- **Helical:** sweep it along a straight path with a twist.
+- **Helical:** sweep it along a straight path with a twist (or let `make-gear` do it).
 - **Herringbone:** two sweeps from the same outline, up with `+twist` and down with `-twist`, each over half the face width, then one join. Mating gears use opposite hands.
 
 The sweeps are fast because there are no per-tooth booleans: one closed outline gives the whole ring in one feature.
@@ -155,7 +166,7 @@ Not modelled: undercut for very small tooth counts (hence the minimum of 8), bac
 
 ## Tests
 
-`cargo test` checks the math (diameters, tooth thickness at the pitch circle, that the profile closes up). `tests/cli_test.py` runs the built plugin through `solidcraft-cli`, saves each design, and measures the result: one closed solid, the tooth count from the number of tip faces, the outer diameter from the largest cylinder, the bore, the face width, and the pitch diameter by cutting a thin ring around d = m z out of the gear and checking that the teeth fill the share of it that the tooth thickness says they should (half, with no shift).
+`cargo test` checks the math (diameters, tooth thickness at the pitch circle, that the profile closes up). `tests/cli_test.py` runs the built plugin through `solidcraft-cli`, saves each design, and measures the result: one closed solid, the tooth count from the number of tip faces, the outer diameter from the largest cylinder, the bore, the face width, and the pitch diameter by cutting a thin ring around d = m z out of the gear and checking that the teeth fill the share of it that the tooth thickness says they should (half, with no shift). A helical case checks that the gear has the spur gear's volume, its twist and hand, its fully constrained sketches, that a spur gear is a sweep with no twist, a change of angle, hand, face width and tooth count in place, and the change back to spur.
 
 `tests/outline_test.py` does the same for `gear-outline`: it draws an outline, extrudes it, measures the gear (tooth count, tip diameter, the share of the pitch ring the teeth fill), then runs the entry again with another tooth count and checks that the same extrude now gives the new gear, that the timeline is unchanged and that the parameters followed. It also builds the herringbone (two twisted sweeps and a join) at 80 teeth, redraws it at 128 and checks the rebuilt gear. Further cases cover sizing by pitch diameter, a root fillet of a given radius, the sketch parameters (module, tooth and pressure angles, pitch, base, tip and root radii) and the fillet's reference dimension (and no user parameters), `make-gear` with all the options and then changed in place by name (same features, bore suppressed, settings remembered), and the inset: tips and roots moved in by it, the true outline kept as construction, the offset following `gear_inset`, and a redraw with another inset and with none.
 

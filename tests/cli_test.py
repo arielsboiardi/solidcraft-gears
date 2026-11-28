@@ -118,6 +118,54 @@ for label, p in {
     reopened = run([{"command": "inspect.measure", "params": {}}], inp=sc)[0]
     check(f"{label}: saved .sc reopens with one closed body", len(reopened["bodies"]) == 1 and reopened["bodies"][0]["closed"])
 
+
+
+def helical(label, z=40, m=2, fw=10, beta=20):
+    """A helical gear is the outline swept up with a twist, so it has the same volume as the spur
+    gear with the same outline. Its twist is b tan(beta) / r, positive (anticlockwise going up)
+    for a right hand. Changed in place: another angle, hand, face width and tooth count, then
+    back to a spur gear (both are sweeps, a spur one with no twist)."""
+    sc = os.path.join(TMP, "out", "helical.sc")
+    common = dict(module=m, teeth=z, face_width=fw, bore_diameter=8)
+    res = run([gear(dict(common, name="spur")), gear(dict(common, name="hel", helix_angle=beta)),
+               {"command": "inspect.measure", "params": {}}, {"command": "parameters.list", "params": {}},
+               {"command": "document.inspect", "params": {"bodies": False, "measure": False, "timeline": "summary"}}], save=sc)
+    vols = {b["name"]: b for b in res[2]["bodies"]}
+    params = {q["name"]: q for q in res[3]["parameters"]}
+    hel, spur = vols.get("hel"), vols.get("spur")
+    check(f"{label}: one closed helical body", hel is not None and hel["closed"])
+    if hel and spur:
+        check(f"{label}: same volume as the spur gear", abs(hel["volume_mm3"] / spur["volume_mm3"] - 1) < 1e-5, f"{hel['volume_mm3']:.2f} vs {spur['volume_mm3']:.2f}")
+        check(f"{label}: face width {fw}", abs(hel["bbox"]["max"][2] - hel["bbox"]["min"][2] - fw) < 1e-6)
+    want = math.degrees(fw * math.tan(math.radians(beta)) / (m * z / 2))
+    tw = params.get("hel_twist", {})
+    check(f"{label}: twist = b tan(beta) / r = {want:.4f} deg, right hand positive", abs(tw.get("value", 0) - want) < 1e-6, str(tw.get("expression")))
+    check(f"{label}: helix angle is a sketch parameter", params.get("hel_helix_angle", {}).get("source") == "sketch")
+    tl = {f["name"]: f["type"] for f in res[4]["timeline"]}
+    check(f"{label}: sweep on a path sketch", tl.get("hel") == "SweepFeature" and tl.get("hel path") == "Sketch", str(tl))
+    check(f"{label}: spur gear is a sweep with no twist", tl.get("spur") == "SweepFeature" and params.get("spur_twist", {}).get("value", 1) == 0, str(params.get("spur_twist")))
+    sk = {s["name"]: s["dof"] for s in res[4]["sketches"]}
+    check(f"{label}: sketches fully constrained", sk.get("hel path") == 0 and sk.get("hel profile") == 0, str(sk))
+
+    # changed in place: left hand, 15 deg, 12 mm, 30 teeth
+    z2, fw2, b2 = 30, 12, 15
+    res = run([gear(dict(common, name="hel", teeth=z2, face_width=fw2, helix_angle=b2, hand="left", gear=[{"type": "body", "name": "hel"}])),
+               {"command": "inspect.measure", "params": {}}, {"command": "parameters.list", "params": {}}], inp=sc, save=sc + ".2.sc")
+    params = {q["name"]: q for q in res[2]["parameters"]}
+    want = -math.degrees(fw2 * math.tan(math.radians(b2)) / (m * z2 / 2))
+    check(f"{label} changed: left hand twist {want:.4f} deg", abs(params.get("hel_twist", {}).get("value", 0) - want) < 1e-6, str(params.get("hel_twist")))
+    hel = {b["name"]: b for b in res[1]["bodies"]}.get("hel")
+    check(f"{label} changed: one closed body, face width {fw2}", hel is not None and hel["closed"] and abs(hel["bbox"]["max"][2] - fw2) < 1e-6)
+    check(f"{label} changed: overlap ratio reported", abs(res[0].get("overlap_ratio", 0) - fw2 * math.tan(math.radians(b2)) / (math.pi * m)) < 1e-9)
+
+    # and back to a spur gear in place
+    res = run([gear(dict(common, name="hel", teeth=z2, face_width=fw2, helix_angle=0, gear=[{"type": "body", "name": "hel"}])),
+               {"command": "inspect.measure", "params": {}}, {"command": "parameters.list", "params": {}}], inp=sc + ".2.sc")
+    params = {q["name"]: q for q in res[2]["parameters"]}
+    hel = {b["name"]: b for b in res[1]["bodies"]}.get("hel")
+    check(f"{label} back to spur: no twist, one closed body", hel is not None and hel["closed"] and params.get("hel_twist", {}).get("value", 1) == 0)
+
+helical("helical z40 m2 b20")
 import shutil
 shutil.rmtree(TMP)
 sys.exit(1 if check.failed else 0)

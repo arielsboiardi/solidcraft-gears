@@ -1,8 +1,8 @@
 {
   "id": "solidcraft-gears",
   "name": "Gears",
-  "version": "0.6.0",
-  "description": "Involute spur gears, sized by module or pitch diameter, with pressure angle, profile shift, root fillet and inset. Makes a finished gear, or only its outline sketch to extrude or sweep yourself. Select a gear to change it in place.",
+  "version": "0.7.0",
+  "description": "Involute spur and helical gears, sized by module or pitch diameter, with profile shift, root fillet and inset. Makes a finished gear, or only its outline sketch to extrude or sweep yourself. Select a gear to change it.",
   "capabilities": [
     "commands@0.1",
     "dialog@0.1",
@@ -16,8 +16,8 @@
         "effect": "edit",
         "dialog_hook": true,
         "input_schema": {
-          "title": "Solid spur gear",
-          "description": "A finished gear: the outline sketch, one extrude and an optional bore, as ordinary editable features. Select a gear first to change it",
+          "title": "Solid gear",
+          "description": "A finished spur or helical gear: the outline sketch swept up the axis (twisted for a helical gear) and an optional bore, as ordinary editable features. Select a gear first to change it",
           "type": "object",
           "required": [
             "teeth"
@@ -96,6 +96,31 @@
               "maximum": 1000,
               "unit": "mm"
             },
+            "helix_angle": {
+              "type": "number",
+              "title": "Helix angle",
+              "description": "0 for a spur gear. Above 0 the sweep twists into a helical gear; mating gears need the same angle and opposite hands. Change it later, also to or from 0, as <name>_helix_angle",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 45,
+              "unit": "°"
+            },
+            "hand": {
+              "type": "string",
+              "title": "Hand",
+              "description": "Right: the teeth turn anticlockwise going up, like a right-hand thread. A mating helical gear has the other hand",
+              "default": "right",
+              "oneOf": [
+                {
+                  "const": "right",
+                  "title": "Right"
+                },
+                {
+                  "const": "left",
+                  "title": "Left"
+                }
+              ]
+            },
             "bore_diameter": {
               "type": "number",
               "title": "Bore diameter",
@@ -125,7 +150,7 @@
             "name": {
               "type": "string",
               "title": "Name",
-              "description": "Letters, digits and _. Names the sketch '<name> profile', the extrude, body and bore, and the parameters <name>_module, <name>_pitch_r, <name>_face_width and the rest. A new name makes a new gear",
+              "description": "Letters, digits and _. Names the sketches '<name> profile' and '<name> path', the sweep, body and bore, and the parameters <name>_module, <name>_face_width, <name>_helix_angle and the rest. A new name makes a new gear",
               "default": "gear"
             },
             "root_fillet_radius": {
@@ -164,7 +189,7 @@
         "slots": [
           {
             "kind": "menu",
-            "name": "Solid spur gear"
+            "name": "Solid gear"
           }
         ]
       },
@@ -332,6 +357,7 @@
     "commands": [
       "solid.cylinder",
       "solid.extrude",
+      "solid.sweep",
       "sketch.create",
       "sketch.line",
       "sketch.arc.three_point",
@@ -358,6 +384,7 @@
       "storage.get",
       "storage.patch",
       "sketch.constraint.fix",
+      "sketch.constraint.equal",
       "parameters.comment",
       "sketch.constraint.collinear",
       "sketch.constraint.coincident",
