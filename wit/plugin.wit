@@ -44,6 +44,13 @@ interface entry {
     use types.{json, plugin-error};
     execute: func(entry: string, params: json) -> result<json, plugin-error>;
 }
+// Capability `dialog@0.1`: computed fields in the Run dialog of entries with `dialog_hook`.
+// `values` is the dialog's current values; the reply maps property names to patches
+// (visible, enabled, choices, default, value, hint).
+interface dialog-provider {
+    use types.{json, plugin-error};
+    update-fields: func(entry: string, values: json) -> result<json, plugin-error>;
+}
 world command-plugin {
     import commands;
     import log;
@@ -51,4 +58,13 @@ world command-plugin {
     import files;
     import clock;
     export entry;
+}
+world command-dialog-plugin {
+    import commands;
+    import log;
+    import control;
+    import files;
+    import clock;
+    export entry;
+    export dialog-provider;
 }

@@ -2,7 +2,7 @@
 
 # SolidCraft Gears
 
-An involute spur gear generator for [SolidCraft](https://github.com/tangency-labs/solidcraft). You give it a module, a tooth count and a face width; it draws the tooth profile in a sketch and extrudes it, using ordinary SolidCraft commands. What lands in your design is a normal timeline (a cylinder, a sketch, an extrude, a circular pattern and a bore), so you can open any of those features afterwards and change them. It is not a mesh.
+An involute spur gear generator for [SolidCraft](https://github.com/tangency-labs/solidcraft). You give it a module, a tooth count and a face width; it draws the whole gear outline in a sketch and extrudes it, using ordinary SolidCraft commands. What lands in your design is a normal timeline (a sketch, an extrude and a bore), so you can open any of those features afterwards and change them. It is not a mesh.
 
 I wrote the involute math myself from the textbook definitions, and it runs sandboxed as a WebAssembly plugin (`craft:plugin@0.1.0`, capability `commands@0.1`). It needs no files, no network and no clock.
 
@@ -25,18 +25,42 @@ The release also has a `.sha256` file if you want to check the download.
 
 ## Use
 
-The plugin has two entries: `make-gear` builds a finished spur gear, and `gear-outline` (below) draws only the outline for you to build on. In the app both sit under one **Gears** button in the Model tab's Plugins group, as *Spur gear* and *Gear outline*. All sizes are millimetres.
+The plugin has two entries: `make-gear` builds a finished spur gear, and `gear-outline` (below) draws only the outline for you to build on. In the app both sit under one **Gears** button in the Model tab's Plugins group, as *Solid spur gear* and *Gear outline sketch*. All sizes are millimetres.
 
 | Parameter | Default | Meaning |
 |---|---|---|
+| `gear` | none | *Gear to change*: a gear picked in the design (its body, or a curve or profile of its sketch); see *Changing a gear* |
+| `name` | a free one | Names the gear's sketch (`<name> profile`), extrude and body (`<name>`), bore (`<name> bore`) and parameters. The dialog proposes `gear`, `gear2` ... whichever is free |
+| `size_by` | module | `module` or `pitch_diameter`: which of the two sizes the gear |
 | `module` | 2 | Module m. Pitch diameter is m x z |
-| `teeth` | 20 | Tooth count z, 8 to 80 |
-| `pressure_angle` | 20 | Pressure angle in degrees, 10 to 30 |
+| `pitch_diameter` | 40 | Pitch diameter d, used with `size_by: "pitch_diameter"`; the module is d / z |
+| `teeth` | 20 | Tooth count z, 8 to 200 |
 | `face_width` | 10 | Gear thickness |
 | `bore_diameter` | 0 | Centre hole; 0 means none |
+| `pressure_angle` | 20 | Pressure angle in degrees, 10 to 30 |
 | `profile_shift` | 0 | Profile shift coefficient x, -1 to 1 |
+| `root_fillet_radius` | standard | Fillet between flank and root circle, mm. The dialog shows the standard radius for the gear (0.3 m, smaller where the gap is narrow) until you type one; 0 also means standard |
+| `inset` | 0 | Offsets the whole profile inwards by this much (a clearance, for printing say), at most 0.2 m; see below |
+| `flank_tolerance` | 0.001 | How close the flank arcs keep to the true involute, mm |
+
+In the dialog, *Size by* picks which of module and pitch diameter you type; the other is greyed out and recomputed as you type, also when you change the tooth count. The tooth count shows the pitch, outer and root diameters it gives, the fillet field shows the standard radius as its value, and the inset field the largest inset for the module. The last three fields sit in a collapsible *Root and fit* section. From a script, give `size_by: "pitch_diameter"` with a pitch diameter; without it the module is used.
+
+**Inset.** With an inset, the sketch keeps the true outline as construction geometry and the profile is its offset inwards: every tip, flank and root moves in by the inset, and the root fillets grow by it. The offset is an ordinary sketch offset whose dimension is the sketch parameter `<name>_inset`, so you can see the nominal gear and change the clearance afterwards, in the sketch or the parameters table.
 
 The gear sits on the XY plane, centred on the origin, extruded up along +Z. The reply gives the pitch, base, outer and root diameters.
+
+**Parameters.** The plugin writes no user parameters. What you can change afterwards without the plugin, or use in your own expressions, lives with the gear's own sketch and features:
+
+| Parameter | Where | What |
+|---|---|---|
+| `<name>_pitch_r` | the sketch's pitch circle | Pitch radius. Use it in expressions (a helical twist, a mating gear's centre distance); the plugin sets it, editing it moves only that circle |
+| `<name>_inset` | the sketch's offset | The inset, when there is one. Editing it changes the clearance |
+| `<name>_face_width` | the extrude (`make-gear`) | The face width; the bore's depth follows it |
+| `<name>_bore_r` | the bore (`make-gear`) | The bore's radius |
+
+The sketch also shows the base, tip and root circles with reference dimensions, which show their radii but drive nothing. Every curve the plugin draws is fixed, so the sketch is fully constrained (no degrees of freedom left) and nothing can be dragged out of shape; the pitch circle is held by `<name>_pitch_r`, and the inset outline by its offset. Everything else (tooth count, module, pressure angle, shift, fillet) shapes the teeth themselves and changes only through the plugin.
+
+**Changing a gear.** Select the gear (its body, or a curve or profile of its sketch) and open the same command: *Gear to change* takes the selection and the form fills in that gear's settings, the face width, bore and inset as they are now in the design. Change what you like and Run: the gear is redrawn in place under its name, so its features, and the features you built on them, rebuild with the new gear. Running with the name of an existing gear does the same from a script; a script that passes `gear` gets that gear's remembered settings for the fields it leaves out. The settings are kept in the design (plugin storage), so this works after saving and reopening. To make a new gear from the form of an old one, give it a new name.
 
 From the command line, with a `solidcraft-cli` that has the plugin host:
 
@@ -57,7 +81,7 @@ where `make.json` is
 
 ## Gear outline: build the gear yourself
 
-The second entry, `gear-outline`, only draws the gear's outline: the whole tooth ring as one closed profile, in a sketch named `<name> outline`, with the pitch circle as construction geometry. You build on it however you like:
+The second entry, `gear-outline`, only draws the gear's outline: the whole tooth ring as one closed profile, in a sketch named `<name> outline`, with the pitch, base, tip and root circles as construction geometry. You build on it however you like:
 
 - **Spur:** extrude it.
 - **Helical:** sweep it along a straight path with a twist.
@@ -65,40 +89,65 @@ The second entry, `gear-outline`, only draws the gear's outline: the whole tooth
 
 The sweeps are fast because there are no per-tooth booleans: one closed outline gives the whole ring in one feature.
 
+*Gear outline sketch* runs as a long job: its dialog has no Preview box, because SolidCraft 0.50 previews only bodies and an outline is only a sketch, so a preview would redraw it on every change and show nothing. The run is a row in the operations panel at the bottom right, where you can cancel it.
+
 | Parameter | Default | Meaning |
 |---|---|---|
-| `module` | 2 | Module m (transverse module for a helical gear: normal module / cos β) |
+| `size_by`, `module`, `pitch_diameter` | module, 2, 40 | As for `make-gear`. For a helical gear this is the transverse module (normal module / cos β) |
 | `teeth` | 20 | Tooth count z, 8 to 200 |
 | `pressure_angle` | 20 | Pressure angle in degrees, 10 to 30 |
 | `profile_shift` | 0 | Profile shift coefficient x, -1 to 1 |
+| `gear` | none | *Gear to change*: a curve or profile of an outline sketch, to fill in its settings |
 | `name` | gear | Names the sketch (`gear outline`) and prefixes the parameters |
 | `plane` | XY | Plane of a new sketch; an existing one keeps its plane |
+| `root_fillet_radius`, `inset`, `flank_tolerance` | 0, 0, 0.001 | As for `make-gear` |
 
-It also writes the user parameters `<name>_module`, `<name>_teeth`, `<name>_pitch_d`, `<name>_tip_d` and `<name>_root_d`, for your features to use. A helical twist over a face width b at helix angle β is, for example, `b * tan(beta) / (gear_pitch_d / 2) * 1 rad`.
+The sketch parameters `<name>_pitch_r` and `<name>_inset` are as for `make-gear`. A helical twist over a face width b at helix angle β is, for example, `b * tan(beta) / gear_pitch_r * 1 rad`, and it follows the gear when you redraw it.
 
-**Changing the gear.** Run `gear-outline` again with the same `name` and new values. It does not make a new sketch: it opens the existing one, clears it and redraws it, so the extrude or sweeps you built on it rebuild with the new gear, and the parameters follow. A few things to know:
+**Changing the gear.** Pick the outline in *Gear to change*, or run `gear-outline` again with the same `name` and new values. It does not make a new sketch: it opens the existing one, clears it and redraws it, keeping the pitch circle and its parameter (it deletes exactly what it drew last time, as remembered with the gear), so the extrude or sweeps you built on it rebuild with the new gear. Both entries redraw this way. A few things to know:
 
-- The plugin owns that sketch. Anything you draw in it yourself is deleted on the next run, so put a bore, keyway or spokes in a sketch or feature of their own (the `<name>_` parameters help place them).
+- The plugin owns that sketch. Anything you draw in it yourself is deleted on the next run, so put a bore, keyway or spokes in a sketch or feature of their own (`<name>_pitch_r` helps place them).
 - The outline has no bore on purpose. A second region would make the features on it refer to its curves one by one, and those references break when the sketch is redrawn.
 - A plugin may run for at most 30 s, and that includes rebuilding what comes after the sketch. When those features took long last time (more than about 15 s, scaled up when the tooth count grows), the plugin finishes the sketch without rebuilding them and says so in its reply (`rebuild_deferred`). Roll the timeline to the end to rebuild them. A herringbone joined from two 128-tooth sweeps takes this path.
 - Features that pick individual faces or edges of the teeth (a tip chamfer, say) may not survive a change of tooth count.
+- Designs made with 0.2 to 0.4 have user parameters `<name>_module`, `<name>_pitch_d` and so on. The next run deletes the unused ones; one that a feature uses is renamed `<name>_..._user` and set to follow the sketch (`<name>_pitch_d_user` becomes `2 * <name>_pitch_r`), so that feature keeps working.
 
-Each flank is drawn as 3-point arcs through the involute, as many as it takes to stay within 1 µm of the true curve (one or two for large gears, up to five for small ones). The teeth are repeated with sketch circular patterns, split into several patterns when one would exceed the sketch solver's limit of 4000 unknowns. The cap of 200 teeth comes from the host's limit on the size of a command reply: redrawing reads the whole sketch back.
+Each flank is drawn as 3-point arcs through the involute, as many as it takes to stay within the flank tolerance of the true curve (by default 1 µm: one or two arcs for large gears, up to five for small ones). One tooth is drawn and then copied round the centre, doubling each time (1, 2, 4, 8 ... teeth), so 200 teeth take eight copies. The copies are plain geometry, not a sketch pattern: the plugin redraws the whole sketch whenever the gear changes, so pattern relations would only give the solver work (a pattern ties every point of every copy, 760 relations for 20 teeth) and slow down every rebuild of the sketch. The cap of 200 teeth comes from the host's limit on the size of a command reply, which a gear without a remembered drawing (one from 0.4 or earlier) needs, because its redraw reads the whole sketch back. `make-gear` on its own would go to about 500.
+
+## Performance
+
+`make-gear` used to build the gear the textbook-CAD way: a hub cylinder, one tooth wedge extruded onto it, a circular pattern of that tooth feature and the bore. Since 0.3.0 it draws the whole outline and extrudes it once, and since 0.4.0 it copies the tooth round the sketch instead of patterning it. The same gear (module 2, face width 10 mm, no bore) made both ways, headless `solidcraft-cli` (SolidCraft 0.50.0, Apple M5 Max), median of three fresh runs that agreed within 1 %. *Create* is the plugin run; *rebuild* is the sum of the timeline features' build times, what a parameter change costs.
+
+| Teeth | 0.1.1 wedge + pattern: create | rebuild | 0.4.0 outline + extrude: create | rebuild | Volume difference |
+|---|---|---|---|---|---|
+| 20 | 0.87 s | 0.69 s | 0.88 s | 0.69 s | +0.35 mm³ (0.003 %) |
+| 40 | 1.76 s | 1.46 s | 1.40 s | 1.12 s | +0.46 mm³ |
+| 60 | 2.95 s | 2.51 s | 1.84 s | 1.51 s | +0.55 mm³ |
+| 80 | 5.88 s | 5.29 s | 2.27 s | 1.76 s | +0.40 mm³ |
+| 128 | (over the 80 cap) | | 4.51 s | 3.61 s | |
+| 200 | (over the 80 cap) | | 7.37 s | 6.00 s | |
+
+The pattern of tooth features grows faster than linearly, because each tooth is a boolean on a body that keeps gaining faces; one extrude of the whole outline grows about linearly. At 20 teeth the two are level, at 80 the outline rebuilds 3 times faster, and it goes on to 200 teeth. Copying the tooth instead of patterning it (0.3.0 used sketch patterns) took the sketch itself from 0.8 s to 20 ms at 200 teeth and the whole run from 11.7 s to 7.4 s. The outline gear has more faces (each flank is one to five arcs instead of one spline: 642 against 482 at 80 teeth); a looser `flank_tolerance` gives fewer. The gap is far wider for helical gears: an 80-tooth helical gear made as one twisted tooth sweep plus a feature pattern took about 45 s in SolidCraft 0.49.1, against 1.7 s for one twisted sweep of the outline. To repeat it, with an unpacked 0.1.1 release as the baseline:
+
+```
+SOLIDCRAFT_CLI=/path/to/solidcraft-cli python3 tests/bench.py [package-dir] [runs] [baseline-package-dir]
+```
 
 ## What it builds
 
 - Standard full-depth teeth: addendum 1 m, dedendum 1.25 m, so with no shift the outer diameter is m (z + 2) and the root diameter m (z - 2.5).
 - Profile shift x moves the cutter: outer diameter m (z + 2 + 2x), root diameter m (z - 2.5 + 2x), and the tooth thickness on the pitch circle becomes m (pi/2 + 2 x tan a).
-- Each flank is an involute of the base circle (radius m z cos a / 2), drawn as a spline through 10 points computed exactly from the involute equations. Below the base circle (small tooth counts) the flank continues radially.
-- The root fillet is a circle of 0.3 m tangent to both the root circle and the flank. It is an approximation of the true trochoidal root a hob would cut, and it shrinks on its own if the gap is too narrow.
+- Each flank is an involute of the base circle (radius m z cos a / 2), drawn as 3-point arcs through points computed exactly from the involute equations, as many arcs as it takes to stay within 1 µm of the true curve. Below the base circle (small tooth counts) the flank continues radially.
+- The root fillet is a circle tangent to both the root circle and the flank, of the radius you give or by default 0.3 m. It is an approximation of the true trochoidal root a hob would cut. The default shrinks on its own if the gap is too narrow; a radius you give that does not fit is refused, with the largest that does.
+- The whole gear is one closed outline in one sketch (one tooth copied round the centre), extruded once. With an inset, that outline is construction and the profile is its offset. There is no boolean per tooth, so the build grows about linearly with the tooth count (see Performance).
 
-Not modelled: undercut for very small tooth counts (hence the minimum of 8), backlash, helical or bevel teeth, and tip relief. The build extrudes one tooth wedge onto a hub and repeats it with a circular pattern, which gets slow as the count grows, so I cap the tooth count at 80 to stay inside the host's 30 second limit.
+Not modelled: undercut for very small tooth counts (hence the minimum of 8), backlash, bevel teeth and tip relief. Helical and herringbone gears are built by hand on `gear-outline` (below).
 
 ## Tests
 
 `cargo test` checks the math (diameters, tooth thickness at the pitch circle, that the profile closes up). `tests/cli_test.py` runs the built plugin through `solidcraft-cli`, saves each design, and measures the result: one closed solid, the tooth count from the number of tip faces, the outer diameter from the largest cylinder, the bore, the face width, and the pitch diameter by cutting a thin ring around d = m z out of the gear and checking that the teeth fill the share of it that the tooth thickness says they should (half, with no shift).
 
-`tests/outline_test.py` does the same for `gear-outline`: it draws an outline, extrudes it, measures the gear (tooth count, tip diameter, the share of the pitch ring the teeth fill), then runs the entry again with another tooth count and checks that the same extrude now gives the new gear, that the timeline is unchanged and that the parameters followed. It also builds the herringbone (two twisted sweeps and a join) at 80 teeth, redraws it at 128 and checks the rebuilt gear.
+`tests/outline_test.py` does the same for `gear-outline`: it draws an outline, extrudes it, measures the gear (tooth count, tip diameter, the share of the pitch ring the teeth fill), then runs the entry again with another tooth count and checks that the same extrude now gives the new gear, that the timeline is unchanged and that the parameters followed. It also builds the herringbone (two twisted sweeps and a join) at 80 teeth, redraws it at 128 and checks the rebuilt gear. Further cases cover sizing by pitch diameter, a root fillet of a given radius, the sketch parameters and reference dimensions (and no user parameters), `make-gear` with all the options and then changed in place by name (same features, bore suppressed, settings remembered), and the inset: tips and roots moved in by it, the true outline kept as construction, the offset following `gear_inset`, and a redraw with another inset and with none.
 
 ```
 ./build.sh

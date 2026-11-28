@@ -1,10 +1,12 @@
 {
   "id": "solidcraft-gears",
   "name": "Gears",
-  "version": "0.2.1",
-  "description": "Involute spur gear generator: module, teeth, pressure angle, face width, bore and profile shift. Builds an editable sketch and features, or just the gear outline to build on, redrawn in place.",
+  "version": "0.5.0",
+  "description": "Involute spur gears: module or pitch diameter, teeth, pressure angle, profile shift, root fillet and inset. Draws the whole outline in one sketch and extrudes it, or stops at the outline for you to build on, redrawn in place.",
   "capabilities": [
-    "commands@0.1"
+    "commands@0.1",
+    "dialog@0.1",
+    "storage@0.1"
   ],
   "runtime": {
     "module": "plugin.wasm",
@@ -12,17 +14,45 @@
       {
         "name": "make-gear",
         "effect": "edit",
+        "dialog_hook": true,
         "input_schema": {
-          "title": "Spur gear",
-          "description": "A finished spur gear: tooth, hub, pattern and bore as editable features",
+          "title": "Solid spur gear",
+          "description": "A finished spur gear: the outline sketch, one extrude and the bore, as editable features. Select a gear first to change it",
           "type": "object",
           "required": [
-            "module",
-            "teeth",
-            "face_width",
-            "pressure_angle"
+            "teeth"
           ],
           "properties": {
+            "gear": {
+              "type": "array",
+              "title": "Gear to change",
+              "description": "Pick a gear made with this command (its body, or a curve or profile of its sketch) and the form fills in its settings; Run then changes it in place. Leave empty for a new gear.",
+              "maxItems": 1,
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "body",
+                  "profile",
+                  "sketch_curve"
+                ]
+              }
+            },
+            "size_by": {
+              "type": "string",
+              "title": "Size by",
+              "description": "Give the gear's size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
+              "default": "module",
+              "oneOf": [
+                {
+                  "const": "module",
+                  "title": "Module"
+                },
+                {
+                  "const": "pitch_diameter",
+                  "title": "Pitch diameter"
+                }
+              ]
+            },
             "module": {
               "type": "number",
               "title": "Module",
@@ -30,7 +60,24 @@
               "default": 2,
               "minimum": 0.1,
               "maximum": 100,
-              "unit": "mm"
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "module"
+              }
+            },
+            "pitch_diameter": {
+              "type": "number",
+              "title": "Pitch diameter",
+              "description": "Pitch diameter d. Module = pitch diameter / teeth",
+              "default": 40,
+              "minimum": 0.8,
+              "maximum": 20000,
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "pitch_diameter"
+              }
             },
             "teeth": {
               "type": "integer",
@@ -38,7 +85,7 @@
               "description": "Number of teeth",
               "default": 20,
               "minimum": 8,
-              "maximum": 80
+              "maximum": 200
             },
             "face_width": {
               "type": "number",
@@ -46,6 +93,15 @@
               "description": "Gear thickness",
               "default": 10,
               "minimum": 0.1,
+              "maximum": 1000,
+              "unit": "mm"
+            },
+            "bore_diameter": {
+              "type": "number",
+              "title": "Bore diameter",
+              "description": "Centre hole diameter, 0 for none",
+              "default": 0,
+              "minimum": 0,
               "maximum": 1000,
               "unit": "mm"
             },
@@ -58,15 +114,6 @@
               "maximum": 30,
               "unit": "°"
             },
-            "bore_diameter": {
-              "type": "number",
-              "title": "Bore diameter",
-              "description": "Centre hole diameter, 0 for none",
-              "default": 0,
-              "minimum": 0,
-              "maximum": 1000,
-              "unit": "mm"
-            },
             "profile_shift": {
               "type": "number",
               "title": "Profile shift",
@@ -74,29 +121,95 @@
               "default": 0,
               "minimum": -1,
               "maximum": 1
+            },
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "description": "Names the gear: its sketch '<name> profile', extrude and body '<name>', bore '<name> bore', and the parameters '<name>_pitch_r', '<name>_face_width', '<name>_bore_r' and '<name>_inset'. With a gear selected the dialog fills in its settings, and Run changes that gear in place; give a new name for a new gear.",
+              "default": "gear"
+            },
+            "root_fillet_radius": {
+              "type": "number",
+              "title": "Root fillet radius",
+              "description": "Radius of the fillet between flank and root circle. The dialog shows the standard 0.3 x module (smaller when the gap is narrow) until you type one; 0 also means standard",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 100,
+              "unit": "mm",
+              "x-solidcraft-section": "Root and fit"
+            },
+            "inset": {
+              "type": "number",
+              "title": "Inset",
+              "description": "The profile is the outline offset inwards by this much, e.g. a clearance for printing; the true outline stays in the sketch as construction, and the offset is a dimension you can edit there. 0 for none; at most 0.2 x module",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 20,
+              "unit": "mm"
+            },
+            "flank_tolerance": {
+              "type": "number",
+              "title": "Flank tolerance",
+              "description": "Largest distance between the drawn flank arcs and the true involute. Larger is fewer arcs: lighter sketches and faster solids",
+              "default": 0.001,
+              "minimum": 1e-05,
+              "maximum": 0.05,
+              "unit": "mm"
             }
-          }
+          },
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "x-solidcraft-icon": "icons/gears.svg"
         },
         "slots": [
           {
             "kind": "menu",
-            "name": "Plugins"
+            "name": "Solid spur gear"
           }
         ]
       },
       {
         "name": "gear-outline",
         "effect": "edit",
+        "dialog_hook": true,
+        "job": true,
         "input_schema": {
-          "title": "Gear outline",
-          "description": "Only the gear outline, to extrude or sweep yourself; run again with the same name to redraw it in place",
+          "title": "Gear outline sketch",
+          "description": "Only the gear outline, to extrude or sweep yourself. Select an outline first to change it",
           "type": "object",
           "required": [
-            "module",
-            "teeth",
-            "pressure_angle"
+            "teeth"
           ],
           "properties": {
+            "gear": {
+              "type": "array",
+              "title": "Gear to change",
+              "description": "Pick a gear made with this command (a curve or profile of its outline sketch) and the form fills in its settings; Run then changes it in place. Leave empty for a new gear.",
+              "maxItems": 1,
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "profile",
+                  "sketch_curve"
+                ]
+              }
+            },
+            "size_by": {
+              "type": "string",
+              "title": "Size by",
+              "description": "Give the gear's size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
+              "default": "module",
+              "oneOf": [
+                {
+                  "const": "module",
+                  "title": "Module"
+                },
+                {
+                  "const": "pitch_diameter",
+                  "title": "Pitch diameter"
+                }
+              ]
+            },
             "module": {
               "type": "number",
               "title": "Module",
@@ -104,7 +217,24 @@
               "default": 2,
               "minimum": 0.1,
               "maximum": 100,
-              "unit": "mm"
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "module"
+              }
+            },
+            "pitch_diameter": {
+              "type": "number",
+              "title": "Pitch diameter",
+              "description": "Pitch diameter d. Module = pitch diameter / teeth",
+              "default": 40,
+              "minimum": 0.8,
+              "maximum": 20000,
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "pitch_diameter"
+              }
             },
             "teeth": {
               "type": "integer",
@@ -134,7 +264,7 @@
             "name": {
               "type": "string",
               "title": "Name",
-              "description": "Letters, digits and _. Names the sketch '<name> outline' and the parameters '<name>_pitch_d' etc. Run again with the same name to redraw that sketch in place.",
+              "description": "Letters, digits and _. Names the sketch '<name> outline' and the parameters '<name>_pitch_r' and '<name>_inset'. With an outline selected the dialog fills in its settings, and Run redraws it in place.",
               "default": "gear"
             },
             "plane": {
@@ -147,13 +277,44 @@
                 "XZ",
                 "YZ"
               ]
+            },
+            "root_fillet_radius": {
+              "type": "number",
+              "title": "Root fillet radius",
+              "description": "Radius of the fillet between flank and root circle. The dialog shows the standard 0.3 x module (smaller when the gap is narrow) until you type one; 0 also means standard",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 100,
+              "unit": "mm",
+              "x-solidcraft-section": "Root and fit"
+            },
+            "inset": {
+              "type": "number",
+              "title": "Inset",
+              "description": "The profile is the outline offset inwards by this much, e.g. a clearance for printing; the true outline stays in the sketch as construction, and the offset follows the parameter <name>_inset. 0 for none; at most 0.2 x module",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 20,
+              "unit": "mm"
+            },
+            "flank_tolerance": {
+              "type": "number",
+              "title": "Flank tolerance",
+              "description": "Largest distance between the drawn flank arcs and the true involute. Larger is fewer arcs: lighter sketches and faster solids",
+              "default": 0.001,
+              "minimum": 1e-05,
+              "maximum": 0.05,
+              "unit": "mm"
             }
-          }
+          },
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "x-solidcraft-icon": "icons/gear-outline.svg"
         },
         "slots": [
           {
             "kind": "menu",
-            "name": "Plugins"
+            "name": "Gear outline sketch"
           }
         ]
       }
@@ -171,11 +332,9 @@
     "commands": [
       "solid.cylinder",
       "solid.extrude",
-      "solid.pattern.circular",
       "sketch.create",
       "sketch.line",
       "sketch.arc.three_point",
-      "sketch.spline.fit_point",
       "sketch.finish",
       "sketch.edit",
       "sketch.inspect",
@@ -183,15 +342,26 @@
       "sketch.cancel",
       "sketch.arc.center_point",
       "sketch.circle.center",
-      "sketch.pattern.circular",
-      "parameters.add",
       "parameters.change",
-      "document.inspect"
+      "document.inspect",
+      "sketch.move",
+      "sketch.offset",
+      "sketch.construction",
+      "parameters.list",
+      "parameters.rename",
+      "parameters.delete",
+      "sketch.dimension",
+      "timeline.inspect",
+      "timeline.suppress",
+      "storage.get",
+      "storage.patch",
+      "sketch.constraint.fix"
     ],
     "limits": {
       "fuel": 200000000,
       "memory_mib": 64,
       "deadline_ms": 30000
-    }
+    },
+    "data_format": 1
   }
 }

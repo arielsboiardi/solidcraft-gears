@@ -58,7 +58,7 @@ def case(label, p, save=None):
     m, z = p.get("module", 2), p["teeth"]
     x = p.get("profile_shift", 0)
     bore = p.get("bore_diameter", 0)
-    steps = [gear(p), {"command": "inspect.measure", "params": {}}, {"command": "model.faces", "params": {"body": "Gear"}}]
+    steps = [gear(p), {"command": "inspect.measure", "params": {}}, {"command": "model.faces", "params": {"body": "gear"}}]
     res = run(steps, save=save)
     body = res[1]["bodies"][0]
     faces = res[2]["faces"] if isinstance(res[2], dict) else res[2]
@@ -68,7 +68,7 @@ def case(label, p, save=None):
     roots = [r for r in radii if abs(r - rf) < 1e-6]
     check(f"{label}: one closed solid", len(res[1]["bodies"]) == 1 and body["closed"])
     check(f"{label}: tooth count (tip faces) = {z}", len(tips) == z, f"got {len(tips)}")
-    check(f"{label}: root faces (one or two per gap, cut by the pattern seam) for {z} gaps", len(roots) in (z, 2 * z), f"got {len(roots)}")
+    check(f"{label}: root faces (one per gap) for {z} gaps", len(roots) == z, f"got {len(roots)}")
     check(f"{label}: outer diameter = m(z+2+2x) = {2*ra:g}", abs(2 * max(radii) - 2 * ra) < 1e-6, f"got {2*max(radii):.6f}")
     bb = body["bbox"]
     span = max(bb["max"][0] - bb["min"][0], bb["max"][1] - bb["min"][1])
@@ -90,7 +90,7 @@ def pitch_check(label, p, save):
     steps = [
         {"command": "solid.cylinder", "params": {"radius": rp + w, "height": h, "operation": "new", "body_name": "Ring"}},
         {"command": "solid.cylinder", "params": {"radius": rp - w, "height": h, "operation": "cut", "targets": ["Ring"]}},
-        {"command": "solid.combine", "params": {"target": "Ring", "tools": ["Gear"], "operation": "intersect", "keep_tools": True}},
+        {"command": "solid.combine", "params": {"target": "Ring", "tools": ["gear"], "operation": "intersect", "keep_tools": True}},
         {"command": "inspect.measure", "params": {}},
     ]
     res = run(steps, inp=save)
@@ -110,6 +110,7 @@ for label, p in {
     "z40 m1 a25": dict(module=1, teeth=40, pressure_angle=25, face_width=5, bore_diameter=5),
     "z9 m5": dict(module=5, teeth=9, face_width=15, bore_diameter=10),
     "z72 m1": dict(module=1, teeth=72, face_width=4, bore_diameter=3),
+    "z150 m1": dict(module=1, teeth=150, face_width=5, bore_diameter=20),
 }.items():
     sc = os.path.join(TMP, "out", label.split()[0] + ".sc")
     case(label, p, save=sc)

@@ -1,7 +1,7 @@
 //! Involute spur gear geometry, written from the textbook definitions.
 //!
-//! Everything is in millimetres and radians. The tooth is centred on the +X axis of its
-//! own wedge; the right flank sits at negative angles and the left flank at positive ones.
+//! Everything is in millimetres and radians. The seed tooth is centred on the +X axis; the
+//! right flank sits at negative angles and the left flank at positive ones.
 //!
 //! Definitions used:
 //! * pitch radius `r = m z / 2`, base radius `rb = r cos(a)`
@@ -22,6 +22,32 @@ pub struct Params {
     pub face_width: f64,
     pub bore: f64,
     pub shift: f64,
+    /// Root fillet radius, mm; `None` takes the standard 0.3 m (made smaller when the gap needs it).
+    pub root_fillet: Option<f64>,
+    /// How far the drawn outline sits inside the true one, mm (a clearance, e.g. for printing).
+    pub inset: f64,
+    /// Largest distance allowed between a flank arc and the true involute, mm.
+    pub tolerance: f64,
+    /// The size was given as a pitch diameter (the module is derived from it), which only
+    /// changes which field a size error names.
+    pub by_pitch_diameter: bool,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            module: 2.0,
+            teeth: 20,
+            pressure_angle_deg: 20.0,
+            face_width: 10.0,
+            bore: 0.0,
+            shift: 0.0,
+            root_fillet: None,
+            inset: 0.0,
+            tolerance: 1e-3,
+            by_pitch_diameter: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -43,40 +69,57 @@ pub fn dims(p: &Params) -> Dims {
     }
 }
 
-/// Most teeth `gear-outline` draws. Past this the host refuses the reply of `sketch.inspect` that
-/// a redraw needs (its result size limit), and the first build nears the 30 s deadline.
-pub const OUTLINE_MAX_TEETH: u32 = 200;
+/// Most teeth either entry draws. Past this the host refuses the reply of `sketch.inspect` that
+/// a redraw of the outline needs (its result size limit), and the first build nears the 30 s
+/// deadline.
+pub const MAX_TEETH: u32 = 200;
 
-/// The checks for `make-gear`.
+/// The checks for `make-gear`: the outline's, and a face width.
 pub fn validate(p: &Params) -> Result<(), (String, String)> {
-    if !(8..=80).contains(&p.teeth) {
-        return Err((
-            "teeth".into(),
-            "must be between 8 and 80 (fewer teeth would be undercut, more would be too slow to build)".into(),
-        ));
-    }
     if !(p.face_width.is_finite() && p.face_width > 0.0) {
         return Err(("face_width".into(), "must be positive".into()));
     }
-    validate_profile(p)
+    validate_outline(p)
 }
 
 /// The checks for `gear-outline`, which has no face width.
 pub fn validate_outline(p: &Params) -> Result<(), (String, String)> {
-    if !(8..=OUTLINE_MAX_TEETH).contains(&p.teeth) {
+    if !(8..=MAX_TEETH).contains(&p.teeth) {
         return Err((
             "teeth".into(),
-            format!("must be between 8 and {OUTLINE_MAX_TEETH} (fewer teeth would be undercut)"),
+            format!("must be between 8 and {MAX_TEETH} (fewer teeth would be undercut)"),
         ));
     }
     validate_profile(p)
 }
 
-/// The checks both entries share: module, pressure angle, profile shift and bore.
+/// The checks both entries share: module, pressure angle, profile shift, bore, root fillet,
+/// inset and tolerance.
 fn validate_profile(p: &Params) -> Result<(), (String, String)> {
     let bad = |f: &str, r: &str| Err((f.to_string(), r.to_string()));
     if !(p.module.is_finite() && p.module > 0.0 && p.module <= 100.0) {
-        return bad("module", "must be between 0 and 100 mm");
+        return if p.by_pitch_diameter {
+            Err((
+                "pitch_diameter".into(),
+                format!("gives a module of {:.4} mm (pitch diameter / teeth), which must be between 0 and 100 mm", p.module),
+            ))
+        } else {
+            bad("module", "must be between 0 and 100 mm")
+        };
+    }
+    if let Some(r) = p.root_fillet {
+        if !(r.is_finite() && r > 0.0) {
+            return bad("root_fillet_radius", "must be positive, or 0 for the standard 0.3 x module");
+        }
+    }
+    if !(p.inset.is_finite() && p.inset >= 0.0 && p.inset <= 0.2 * p.module) {
+        return Err((
+            "inset".into(),
+            format!("must be between 0 and {:.3} mm (0.2 x module)", 0.2 * p.module),
+        ));
+    }
+    if !(p.tolerance.is_finite() && (1e-5..=0.05).contains(&p.tolerance)) {
+        return bad("flank_tolerance", "must be between 0.00001 and 0.05 mm");
     }
     if !(p.pressure_angle_deg.is_finite() && (10.0..=30.0).contains(&p.pressure_angle_deg)) {
         return bad("pressure_angle", "must be between 10 and 30 degrees");
@@ -112,25 +155,7 @@ fn dist(a: P, b: P) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
-/// One tooth wedge (one pitch wide, from the middle of one gap to the middle of the next), as a
-/// closed loop of sketch segments.
-#[derive(Clone, Debug)]
-pub enum Seg {
-    /// A spline through points.
-    Spline(Vec<P>),
-    Line(P, P),
-    /// Start, end, a point between them on the arc.
-    Arc(P, P, P),
-}
-
-pub struct Wedge {
-    pub segs: Vec<Seg>,
-    pub root_fillet: f64,
-    /// Radius of the inner arc that closes the wedge; the hub cylinder is wider than this, so they overlap.
-    pub inner_radius: f64,
-}
-
-/// The geometry one tooth needs, shared by the wedge (`make-gear`) and the outline (`gear-outline`).
+/// The geometry one tooth needs.
 /// Angles are measured from the tooth's centre line (+X); the left flank is at positive angles.
 struct Tooth {
     alpha: f64,
@@ -225,28 +250,54 @@ fn tooth(p: &Params) -> Result<Tooth, String> {
         best
     };
     // Root fillet: a circle of radius rho_f tangent to the root circle (centre at rf + rho_f)
-    // and to the flank. Find the centre angle by bisection; shrink the fillet if the gap is too small.
-    let mut rho_f = 0.3 * m;
-    let mut found = None;
-    for _ in 0..12 {
+    // and to the flank. Find the centre angle by bisection. It fits when its centre can sit
+    // within the gap, on the gap's centre line at the latest.
+    let fit = |rho_f: f64| -> Option<f64> {
         let lo0 = t.psi(rf + rho_f);
-        let (d_hi, _) = near(polar(rf + rho_f, h));
-        if d_hi > rho_f {
-            let (mut lo, mut hi) = (lo0, h);
-            for _ in 0..60 {
-                let mid = 0.5 * (lo + hi);
-                if near(polar(rf + rho_f, mid)).0 < rho_f {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            found = Some(0.5 * (lo + hi));
-            break;
+        if near(polar(rf + rho_f, h)).0 <= rho_f {
+            return None;
         }
-        rho_f *= 0.7;
-    }
-    let phi_c = found.ok_or("no room for the root fillet; lower the profile shift")?;
+        let (mut lo, mut hi) = (lo0, h);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if near(polar(rf + rho_f, mid)).0 < rho_f {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(0.5 * (lo + hi))
+    };
+    let (rho_f, phi_c) = match p.root_fillet {
+        // the radius asked for, or the largest that fits
+        Some(want) => match fit(want) {
+            Some(phi) => (want, phi),
+            None => {
+                let (mut lo, mut hi) = (0.0, want);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if fit(mid).is_some() { lo = mid } else { hi = mid }
+                }
+                return Err(format!(
+                    "root_fillet_radius: {want} mm does not fit in the tooth gap; at most {:.3} mm fits",
+                    (lo * 1000.0).floor() / 1000.0
+                ));
+            }
+        },
+        // the standard 0.3 m, made smaller when the gap is too narrow for it
+        None => {
+            let mut rho_f = 0.3 * m;
+            let mut found = None;
+            for _ in 0..12 {
+                if let Some(phi) = fit(rho_f) {
+                    found = Some((rho_f, phi));
+                    break;
+                }
+                rho_f *= 0.7;
+            }
+            found.ok_or("no room for the root fillet; lower the profile shift")?
+        }
+    };
     let c = polar(rf + rho_f, phi_c);
     let (_, ti) = near(c);
     let t_pt = samples[ti];
@@ -270,6 +321,12 @@ fn tooth(p: &Params) -> Result<Tooth, String> {
     Ok(t)
 }
 
+/// The root fillet radius the gear gets when none is given: 0.3 m, or less where the tooth gap
+/// is too narrow for it.
+pub fn standard_root_fillet(p: &Params) -> Result<f64, String> {
+    tooth(&Params { root_fillet: None, ..*p }).map(|t| t.rho_f)
+}
+
 /// An angle brought into (-pi, pi].
 fn wrap(mut a: f64) -> f64 {
     while a > PI {
@@ -279,62 +336,6 @@ fn wrap(mut a: f64) -> f64 {
         a += 2.0 * PI;
     }
     a
-}
-
-pub fn wedge(p: &Params) -> Result<Wedge, String> {
-    let t = tooth(p)?;
-    let (rb, ra, rf, h, phi_c) = (t.rb, t.ra, t.rf, t.h, t.phi_c);
-    let (t_pt, root_pt, fil_mid) = (t.t_pt, t.root_pt, t.fil_mid);
-    // flank from the tangent point to the tip: a radial line below the base circle, then an involute spline
-    let mut flank_pts: Vec<P> = Vec::new();
-    let mut line_part: Option<(P, P)> = None;
-    if t.r_t < rb {
-        let pb = t.flank(rb);
-        line_part = Some((t_pt, pb));
-        flank_pts.push(pb);
-    } else {
-        flank_pts.push(t_pt);
-    }
-    let npts = 10;
-    let (t0, t1) = t.roll_range();
-    for i in 1..=npts {
-        let r = t0 + (t1 - t0) * i as f64 / npts as f64;
-        flank_pts.push(if i == npts { t.flank(ra) } else { t.flank_roll(r) });
-    }
-    let tip = t.flank(ra);
-    let rev = |v: &Vec<P>| -> Vec<P> { v.iter().rev().cloned().collect() };
-
-    let mut segs = Vec::new();
-    let r_in = 0.75 * rf;
-    // go counter-clockwise from the right-hand pitch edge at the root circle
-    let edge_r = polar(rf, -h);
-    let edge_l = polar(rf, h);
-    segs.push(Seg::Line(polar(r_in, -h), edge_r));
-    segs.push(Seg::Arc(
-        edge_r,
-        mirror(root_pt),
-        polar(rf, -(h + phi_c) / 2.0),
-    ));
-    segs.push(Seg::Arc(mirror(root_pt), mirror(t_pt), mirror(fil_mid)));
-    if let Some((a, b)) = line_part {
-        segs.push(Seg::Line(mirror(a), mirror(b)));
-    }
-    let right: Vec<P> = flank_pts.iter().map(|q| mirror(*q)).collect();
-    segs.push(Seg::Spline(right));
-    segs.push(Seg::Arc(mirror(tip), tip, [ra, 0.0]));
-    segs.push(Seg::Spline(rev(&flank_pts)));
-    if let Some((a, b)) = line_part {
-        segs.push(Seg::Line(b, a));
-    }
-    segs.push(Seg::Arc(t_pt, root_pt, fil_mid));
-    segs.push(Seg::Arc(root_pt, edge_l, polar(rf, (h + phi_c) / 2.0)));
-    segs.push(Seg::Line(edge_l, polar(r_in, h)));
-    segs.push(Seg::Arc(polar(r_in, h), polar(r_in, -h), [r_in, 0.0]));
-    Ok(Wedge {
-        segs,
-        root_fillet: t.rho_f,
-        inner_radius: r_in,
-    })
 }
 
 fn mirror(q: P) -> P {
@@ -378,14 +379,6 @@ impl OSeg {
     pub fn ends(&self) -> (P, P) {
         match self {
             OSeg::Line(a, b) | OSeg::Arc3(a, b, _) | OSeg::ArcC(_, a, b, _) => (*a, *b),
-        }
-    }
-    /// What the sketch solver holds for it: two coordinates per point (a line has two points,
-    /// an arc three) before shared end points are merged.
-    pub fn unknowns(&self) -> usize {
-        match self {
-            OSeg::Line(..) => 4,
-            _ => 6,
         }
     }
 }
@@ -472,29 +465,11 @@ pub fn outline_seed(p: &Params, tol: f64) -> Result<Seed, String> {
     })
 }
 
-/// How the teeth are split over sketch patterns: the solver takes at most 4000 unknowns in one
-/// connected group and a pattern joins all its copies, so each pattern gets its own seed and at
-/// most `budget` unknowns. Returns the tooth count of each pattern, in order round the gear.
-pub fn chunks(teeth: u32, per_tooth: usize, budget: usize) -> Vec<u32> {
-    let max = (budget / per_tooth.max(1)).max(1) as u32;
-    let n = teeth.div_ceil(max);
-    (0..n)
-        .map(|i| teeth / n + u32::from(i < teeth % n))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     fn p(z: u32) -> Params {
-        Params {
-            module: 2.0,
-            teeth: z,
-            pressure_angle_deg: 20.0,
-            face_width: 10.0,
-            bore: 0.0,
-            shift: 0.0,
-        }
+        Params { teeth: z, ..Params::default() }
     }
     #[test]
     fn diameters() {
@@ -505,50 +480,22 @@ mod tests {
     }
     #[test]
     fn tooth_thickness_at_pitch_circle() {
-        // The flank at the pitch radius must sit half a tooth thickness (pi m / 4) off the tooth axis.
-        let w = wedge(&p(20)).unwrap();
-        let rp = 20.0;
-        let mut found = false;
-        for s in &w.segs {
-            if let Seg::Spline(pts) = s {
-                for q in pts {
-                    let r = (q[0] * q[0] + q[1] * q[1]).sqrt();
-                    if (r - rp).abs() < 0.05 {
-                        let ang = q[1].atan2(q[0]).abs();
-                        assert!((rp * ang - PI * 2.0 / 4.0).abs() < 0.05, "{}", rp * ang);
-                        found = true;
-                    }
+        // The flank at the pitch radius sits half a tooth thickness (pi m / 4 with no shift) off the tooth axis.
+        let t = tooth(&p(20)).unwrap();
+        let q = t.flank(20.0);
+        assert!((20.0 * q[1].atan2(q[0]) - PI * 2.0 / 4.0).abs() < 1e-9);
+        // and the flank arcs pass through the involute at their ends and middles
+        let s = outline_seed(&p(20), 1e-3).unwrap();
+        for g in &s.segs {
+            if let OSeg::Arc3(a, b, m) = g {
+                for q in [a, b, m] {
+                    let rho = (q[0] * q[0] + q[1] * q[1]).sqrt();
+                    let on = t.flank(rho);
+                    assert!((q[1].abs() - on[1]).abs() < 1e-9, "{q:?} off the involute");
                 }
             }
         }
-        let _ = found;
     }
-    #[test]
-    fn wedges_build_for_many_counts() {
-        for z in [8, 12, 17, 20, 30, 41, 60, 100, 200] {
-            let w = wedge(&p(z)).unwrap_or_else(|e| panic!("{z}: {e}"));
-            assert!(w.root_fillet > 0.0);
-        }
-    }
-    #[test]
-    fn closed_loop() {
-        let w = wedge(&p(20)).unwrap();
-        let ends: Vec<(P, P)> = w
-            .segs
-            .iter()
-            .map(|s| match s {
-                Seg::Spline(v) => (v[0], *v.last().unwrap()),
-                Seg::Line(a, b) => (*a, *b),
-                Seg::Arc(a, b, _) => (*a, *b),
-            })
-            .collect();
-        for i in 0..ends.len() {
-            let (_, e) = ends[i];
-            let (s, _) = ends[(i + 1) % ends.len()];
-            assert!(dist(e, s) < 1e-12, "gap at segment {i}");
-        }
-    }
-
     #[test]
     fn outline_seed_chains_into_the_next_tooth() {
         for z in [8, 12, 17, 20, 41, 80, 128, 200] {
@@ -571,17 +518,24 @@ mod tests {
         assert_eq!(outline_seed(&p(128), 1.0).unwrap().flank_arcs, 1);
     }
     #[test]
+    fn root_fillet_takes_the_radius_asked_for() {
+        assert!((outline_seed(&p(20), 1e-3).unwrap().root_fillet - 0.6).abs() < 1e-12);
+        let one = Params { root_fillet: Some(1.0), ..p(20) };
+        let s = outline_seed(&one, 1e-3).unwrap();
+        assert_eq!(s.root_fillet, 1.0);
+        for w in s.segs.windows(2) {
+            assert!(dist(w[0].ends().1, w[1].ends().0) < 1e-9);
+        }
+        // too big for the gap: refused, naming what fits
+        let big = Params { root_fillet: Some(5.0), ..p(20) };
+        let e = outline_seed(&big, 1e-3).err().unwrap();
+        assert!(e.contains("at most"), "{e}");
+    }
+    #[test]
     fn outline_arcs_turn_the_right_way() {
         // the tip arc runs counter-clockwise across +X, the fillets clockwise
         let s = outline_seed(&p(40), 1.0).unwrap();
         let cw: Vec<bool> = s.segs.iter().filter_map(|g| match g { OSeg::ArcC(_, _, _, cw) => Some(*cw), _ => None }).collect();
         assert_eq!(cw, vec![true, false, true, false]);
-    }
-    #[test]
-    fn chunks_split_evenly_under_the_budget() {
-        assert_eq!(chunks(80, 36, 3600), vec![80]);
-        assert_eq!(chunks(128, 36, 3600), vec![64, 64]);
-        assert_eq!(chunks(301, 48, 3600), vec![61, 60, 60, 60, 60]);
-        assert_eq!(chunks(128, 36, 3600).iter().sum::<u32>(), 128);
     }
 }

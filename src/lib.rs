@@ -1,110 +1,115 @@
 //! Involute spur gear generator for SolidCraft.
 //!
-//! Two entries:
-//! * `make-gear` draws the outline of a single tooth wedge (involute flanks as splines, a root
-//!   fillet, tip and root arcs), extrudes it onto a hub cylinder, then repeats the tooth with a
-//!   circular pattern and cuts the bore.
-//! * `gear-outline` only draws the whole gear's outline in one sketch (a seed tooth repeated with
-//!   sketch patterns) for the user to extrude or sweep. Run again with the same name, it redraws
-//!   that same sketch in place, so the features built on it follow.
+//! Both entries draw the whole gear's outline in one sketch: a seed tooth (involute flanks as
+//! 3-point arcs, root fillets, tip arc and root land) copied round the centre into one closed
+//! profile. With an inset, that outline is kept as construction and the profile is its offset.
+//! * `make-gear` extrudes that outline once into a finished spur gear and cuts the bore.
+//! * `gear-outline` stops at the sketch, for the user to extrude or sweep.
+//!
+//! Each gear has a name. Run again with the same name, either entry redraws the same sketch in
+//! place, so the features built on it follow. The values a feature can use live in the sketch and
+//! its features as named parameters (`<name>_pitch_r`, `<name>_inset`, `<name>_face_width`,
+//! `<name>_bore_r`). The settings each gear was made with are kept in the design (plugin
+//! storage), and the Run dialog fills them in when that gear is selected.
 //!
 //! Every step is an ordinary SolidCraft command, so the gear lands on the timeline as editable features.
 
 pub mod gear;
 
-use gear::{OSeg, Params, Seg};
-use serde_json::{json, Value};
+use gear::{OSeg, Params};
+use serde_json::{json, Map, Value};
 
 /// What a step needs from the host: run one command with JSON args, get the JSON reply.
 pub trait Runner {
     fn run(&mut self, command: &str, args: Value) -> Result<Value, String>;
 }
 
+/// The gear from an entry's parameters. Its size is a module, or a pitch diameter when
+/// `size_by` is `pitch_diameter` (or only `pitch_diameter` is given); the module is then
+/// pitch diameter / teeth. A root fillet radius of 0 means the standard 0.3 x module.
 pub fn parse_params(v: &Value) -> Params {
     let num = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
+    let teeth = num("teeth", 20.0).round().max(0.0) as u32;
+    let by_pitch_diameter = match v.get("size_by").and_then(Value::as_str) {
+        Some(s) => s == "pitch_diameter",
+        None => v.get("pitch_diameter").is_some() && v.get("module").is_none(),
+    };
+    let module = if by_pitch_diameter {
+        num("pitch_diameter", 40.0) / teeth.max(1) as f64
+    } else {
+        num("module", 2.0)
+    };
+    let fillet = num("root_fillet_radius", 0.0);
     Params {
-        module: num("module", 2.0),
-        teeth: num("teeth", 20.0).round().max(0.0) as u32,
+        module,
+        teeth,
         pressure_angle_deg: num("pressure_angle", 20.0),
         face_width: num("face_width", 10.0),
         bore: num("bore_diameter", 0.0),
         shift: num("profile_shift", 0.0),
+        root_fillet: (fillet != 0.0).then_some(fillet),
+        inset: num("inset", 0.0),
+        tolerance: num("flank_tolerance", FLANK_TOLERANCE),
+        by_pitch_diameter,
     }
-}
-
-/// Build the gear; returns a summary of what was made.
-pub fn make_gear<R: Runner>(r: &mut R, p: &Params) -> Result<Value, String> {
-    gear::validate(p).map_err(|(f, why)| format!("{f}: {why}"))?;
-    let w = gear::wedge(p)?;
-    let d = gear::dims(p);
-    // The hub is a plain cylinder; the tooth wedge overlaps it and joins into one body.
-    let hub_r = 0.85 * (d.root_d / 2.0);
-    r.run("solid.cylinder", json!({"radius": hub_r, "height": p.face_width, "operation": "new", "name": "Gear", "body_name": "Gear"}))?;
-    r.run(
-        "sketch.create",
-        json!({"plane": "XY", "name": "Tooth profile"}),
-    )?;
-    for s in &w.segs {
-        match s {
-            Seg::Spline(pts) => r.run("sketch.spline.fit_point", json!({"points": pts}))?,
-            Seg::Line(a, b) => r.run("sketch.line", json!({"points": [a, b]}))?,
-            Seg::Arc(a, b, t) => r.run(
-                "sketch.arc.three_point",
-                json!({"start": a, "end": b, "through": t}),
-            )?,
-        };
-    }
-    r.run("sketch.finish", json!({}))?;
-    r.run(
-        "solid.extrude",
-        json!({"distance": p.face_width, "profiles": "all", "operation": "join", "name": "Tooth"}),
-    )?;
-    r.run(
-        "solid.pattern.circular",
-        json!({"features": ["Tooth"], "axis": "Z", "count": p.teeth}),
-    )?;
-    if p.bore > 0.0 {
-        r.run(
-            "solid.cylinder",
-            json!({"diameter": p.bore, "height": p.face_width, "operation": "cut", "name": "Bore"}),
-        )?;
-    }
-    Ok(json!({
-        "teeth": p.teeth,
-        "module": p.module,
-        "pitch_diameter": d.pitch_d,
-        "base_diameter": d.base_d,
-        "outer_diameter": d.outer_d,
-        "root_diameter": d.root_d,
-        "face_width": p.face_width,
-        "bore_diameter": p.bore,
-        "root_fillet_radius": w.root_fillet,
-    }))
 }
 
 /// Largest distance allowed between a flank arc of the outline and the true involute, mm.
 pub const FLANK_TOLERANCE: f64 = 1e-3;
-/// Solver unknowns allowed in one sketch pattern (the solver's limit is 4000 per connected group).
-pub const PATTERN_BUDGET: usize = 3600;
+/// Rebuilding the features after the sketch for longer than this is left to the user.
+pub const DEFER_REBUILD_MS: f64 = 15_000.0;
 
-/// What `gear-outline` takes besides the gear itself.
-#[derive(Clone, Debug)]
-pub struct OutlineOpts {
-    /// Names the sketch (`<name> outline`) and prefixes the user parameters (`<name>_pitch_d`).
-    pub name: String,
-    /// Plane for a new sketch: XY, XZ or YZ. An existing sketch keeps its own.
-    pub plane: String,
+/// Which entry runs: the finished gear or the outline alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    MakeGear,
+    Outline,
 }
 
-pub fn parse_outline_opts(v: &Value) -> OutlineOpts {
-    let s = |k: &str, d: &str| v.get(k).and_then(Value::as_str).unwrap_or(d).trim().to_string();
-    OutlineOpts {
-        name: s("name", "gear"),
-        plane: s("plane", "XY").to_uppercase(),
+impl Entry {
+    pub fn id(self) -> &'static str {
+        match self {
+            Entry::MakeGear => "make-gear",
+            Entry::Outline => "gear-outline",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Entry> {
+        match s {
+            "make-gear" => Some(Entry::MakeGear),
+            "gear-outline" => Some(Entry::Outline),
+            _ => None,
+        }
+    }
+    /// The sketch a gear of this name draws into.
+    pub fn sketch_name(self, name: &str) -> String {
+        match self {
+            Entry::MakeGear => format!("{name} profile"),
+            Entry::Outline => format!("{name} outline"),
+        }
     }
 }
 
-pub fn validate_outline_opts(o: &OutlineOpts) -> Result<(), (String, String)> {
+/// What an entry takes besides the gear itself.
+#[derive(Clone, Debug)]
+pub struct Opts {
+    pub entry: Entry,
+    /// Names the sketch, the features and the parameters (`<name>_pitch_r`).
+    pub name: String,
+    /// Plane for a new outline sketch: XY, XZ or YZ. An existing sketch keeps its own;
+    /// `make-gear` always uses XY.
+    pub plane: String,
+}
+
+pub fn parse_opts(entry: Entry, v: &Value) -> Opts {
+    let s = |k: &str, d: &str| v.get(k).and_then(Value::as_str).unwrap_or(d).trim().to_string();
+    Opts {
+        entry,
+        name: s("name", "gear"),
+        plane: if entry == Entry::MakeGear { "XY".into() } else { s("plane", "XY").to_uppercase() },
+    }
+}
+
+pub fn validate_opts(o: &Opts) -> Result<(), (String, String)> {
     let ok_name = !o.name.is_empty()
         && o.name.len() <= 40
         && o.name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
@@ -121,6 +126,61 @@ pub fn validate_outline_opts(o: &OutlineOpts) -> Result<(), (String, String)> {
     Ok(())
 }
 
+/// The checks an entry's input must pass before anything is drawn.
+pub fn validate_input(p: &Params, o: &Opts) -> Result<(), (String, String)> {
+    match o.entry {
+        Entry::MakeGear => gear::validate(p),
+        Entry::Outline => gear::validate_outline(p),
+    }?;
+    validate_opts(o)
+}
+
+/// The `name` (and `id`) of each entry of a list in a `document.inspect` reply.
+fn named(doc: &Value, key: &str) -> Vec<(String, Value)> {
+    doc.get(key)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    Some((
+                        e.get("name")?.as_str()?.to_string(),
+                        e.get("id").cloned().unwrap_or(Value::Null),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A parameter as `parameters.list` reports it.
+#[derive(Clone, Debug)]
+struct Param {
+    name: String,
+    source: String,
+    used: bool,
+    value: f64,
+}
+
+fn param_list<R: Runner>(r: &mut R) -> Result<Vec<Param>, String> {
+    let reply = r.run("parameters.list", json!({"filter": "all"}))?;
+    Ok(reply
+        .get("parameters")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|q| {
+                    Some(Param {
+                        name: q.get("name")?.as_str()?.to_string(),
+                        source: q.get("source").and_then(Value::as_str).unwrap_or("").to_string(),
+                        used: q.get("used_by").and_then(Value::as_array).is_some_and(|u| !u.is_empty()),
+                        value: q.get("value").and_then(Value::as_f64).unwrap_or(0.0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 fn sketch_args(s: &OSeg) -> (&'static str, Value) {
     match s {
         OSeg::Line(a, b) => ("sketch.line", json!({"points": [a, b]})),
@@ -135,16 +195,21 @@ fn sketch_args(s: &OSeg) -> (&'static str, Value) {
     }
 }
 
-fn created_curves(reply: &Value) -> Vec<String> {
+fn created(reply: &Value, kind: &str) -> Vec<String> {
     reply
-        .pointer("/created/curves")
+        .pointer(&format!("/created/{kind}"))
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default()
 }
 
-/// Every curve and point of an inspected sketch but its origin: what clearing it deletes.
-fn sketch_contents(inspected: &Value) -> Vec<String> {
+/// What a redraw deletes from an inspected sketch: every curve and point but the origin and
+/// the curves to keep (and their own points).
+fn sketch_contents(inspected: &Value, keep: &[String]) -> Vec<String> {
+    let kept = |id: &str| {
+        id == "origin"
+            || keep.iter().any(|k| id == k || id.strip_prefix(k.as_str()).is_some_and(|rest| rest.starts_with('.')))
+    };
     let ids = |key: &str| -> Vec<String> {
         inspected
             .get(key)
@@ -152,7 +217,7 @@ fn sketch_contents(inspected: &Value) -> Vec<String> {
             .map(|a| {
                 a.iter()
                     .filter_map(|e| e.get("id").and_then(Value::as_str))
-                    .filter(|id| *id != "origin")
+                    .filter(|id| !kept(id))
                     .map(String::from)
                     .collect()
             })
@@ -163,51 +228,188 @@ fn sketch_contents(inspected: &Value) -> Vec<String> {
     all
 }
 
-/// Draw the whole gear outline into the sketch `<name> outline`, creating it the first time and
-/// clearing and redrawing that same sketch afterwards, so the features built on it follow. The
-/// gear's sizes are written as user parameters `<name>_module`, `<name>_teeth`, `<name>_pitch_d`,
-/// `<name>_tip_d` and `<name>_root_d` for those features to use.
-pub fn gear_outline<R: Runner>(r: &mut R, p: &Params, o: &OutlineOpts) -> Result<Value, String> {
-    let p = &Params { bore: 0.0, ..*p };
-    gear::validate_outline(p).map_err(|(f, why)| format!("{f}: {why}"))?;
-    validate_outline_opts(o).map_err(|(f, why)| format!("{f}: {why}"))?;
-    let seed = gear::outline_seed(p, FLANK_TOLERANCE)?;
-    let d = gear::dims(p);
-    let sketch = format!("{} outline", o.name);
+/// The curve a dimension with parameter `param` measures, in an inspected sketch.
+fn dimensioned_curve(inspected: &Value, param: &str) -> Option<String> {
+    let curves = inspected.get("curves")?.as_array()?;
+    inspected.get("constraints")?.as_array()?.iter().find_map(|k| {
+        if k.get("param").and_then(Value::as_str) != Some(param) {
+            return None;
+        }
+        let i = k.get("c")?.as_u64()? as usize;
+        curves.get(i)?.get("id")?.as_str().map(String::from)
+    })
+}
 
-    // An existing sketch of that name is redrawn in place; never replace it with a new one, or
-    // the features that use it would lose their profile. A command that fails ends the whole
-    // run, so look the sketch up in the design's summary rather than asking for it by name.
+/// The parameter of a feature's input (as `timeline.inspect` labels it, e.g. "Distance").
+fn feature_input_param<R: Runner>(r: &mut R, feature: &Value, label: &str) -> Result<Option<String>, String> {
+    let reply = r.run("timeline.inspect", json!({"feature": feature}))?;
+    Ok(reply.get("inputs").and_then(Value::as_array).and_then(|a| {
+        a.iter()
+            .find(|i| i.get("label").and_then(Value::as_str) == Some(label))
+            .and_then(|i| i.get("param")?.as_str().map(String::from))
+    }))
+}
+
+/// Give a parameter the name it should have (a no-op when it has it already).
+fn rename<R: Runner>(r: &mut R, from: &str, to: &str) -> Result<(), String> {
+    if from != to {
+        r.run("parameters.rename", json!({"name": from, "new_name": to}))?;
+    }
+    Ok(())
+}
+
+/// The gear plugin's own data in the design: `{"gears": {<sketch id>: record}}`.
+fn stored_gears<R: Runner>(r: &mut R) -> Map<String, Value> {
+    r.run("storage.get", json!({}))
+        .ok()
+        .and_then(|s| s.pointer("/document/gears").and_then(Value::as_object).cloned())
+        .unwrap_or_default()
+}
+
+/// The settings a gear is remembered with: the input as given, but a root fillet equal to the
+/// standard one is kept as 0 (standard), so it follows the module when that changes.
+fn remembered_params(p: &Params, input: &Value) -> Value {
+    let mut out = Map::new();
+    let keys = [
+        "size_by", "module", "pitch_diameter", "teeth", "pressure_angle", "profile_shift",
+        "face_width", "bore_diameter", "inset", "flank_tolerance", "plane",
+    ];
+    for k in keys {
+        if let Some(v) = input.get(k) {
+            out.insert(k.into(), v.clone());
+        }
+    }
+    out.insert("size_by".into(), json!(if p.by_pitch_diameter { "pitch_diameter" } else { "module" }));
+    let standard = gear::standard_root_fillet(p).ok();
+    let fillet = match (p.root_fillet, standard) {
+        (Some(f), Some(s)) if (f - s).abs() < 1e-9 => 0.0,
+        (Some(f), _) => f,
+        (None, _) => 0.0,
+    };
+    out.insert("root_fillet_radius".into(), json!(fillet));
+    Value::Object(out)
+}
+
+/// What both entries report about the gear they drew.
+fn summary(p: &Params, d: &gear::Dims, seed: &gear::Seed) -> Map<String, Value> {
+    let v = json!({
+        "teeth": p.teeth,
+        "module": p.module,
+        "pitch_diameter": d.pitch_d,
+        "base_diameter": d.base_d,
+        "outer_diameter": d.outer_d,
+        "root_diameter": d.root_d,
+        "root_fillet_radius": seed.root_fillet,
+        "inset": p.inset,
+        "flank_arcs": seed.flank_arcs,
+        "flank_error_mm": seed.flank_error,
+    });
+    v.as_object().cloned().unwrap_or_default()
+}
+
+/// Draw a gear, or redraw it in place when one of that name exists.
+///
+/// The gear's sketch (`<name> profile` for `make-gear`, `<name> outline` for `gear-outline`) is
+/// created the first time. Afterwards it is opened, cleared and redrawn, so the features built on
+/// it follow; its pitch circle and that circle's radius parameter `<name>_pitch_r` are kept, so
+/// expressions that use it (a helical twist) follow too. `make-gear` adds the extrude `<name>`
+/// (body `<name>`, distance parameter `<name>_face_width`) and the bore `<name> bore` (radius
+/// parameter `<name>_bore_r`), and on a redraw changes those instead. `input` is the entry's
+/// input as given, remembered with the gear.
+pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Result<Value, String> {
+    let p = &if o.entry == Entry::Outline { Params { bore: 0.0, ..*p } } else { *p };
+    validate_input(p, o).map_err(|(f, why)| format!("{f}: {why}"))?;
+    let seed = gear::outline_seed(p, p.tolerance)?;
+    let d = gear::dims(p);
+    let sketch = o.entry.sketch_name(&o.name);
+    let pn = |k: &str| format!("{}_{k}", o.name);
+
+    // A command that fails ends the whole run, so look things up in the design's summary rather
+    // than asking for them by name.
     let doc = r.run(
         "document.inspect",
         json!({"bodies": false, "sketches": false, "measure": false}),
     )?;
-    let names = |key: &str| -> Vec<(String, Value)> {
-        doc.get(key)
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|e| Some((e.get("name")?.as_str()?.to_string(), e.get("id").cloned().unwrap_or(Value::Null))))
-                    .collect()
+    let existing = named(&doc, "sketches").into_iter().find(|(n, _)| *n == sketch).map(|(_, id)| id);
+    let feature = |name: &str| -> Option<(Value, bool)> {
+        doc.get("timeline")?.as_array()?.iter().find_map(|f| {
+            (f.get("name")?.as_str()? == name).then(|| {
+                (
+                    f.get("id").cloned().unwrap_or(Value::Null),
+                    f.get("suppressed").and_then(Value::as_bool).unwrap_or(false),
+                )
             })
-            .unwrap_or_default()
+        })
     };
-    let existing = names("sketches").into_iter().find(|(n, _)| *n == sketch).map(|(_, id)| id);
-    let have_params: Vec<String> = names("params").into_iter().map(|(n, _)| n).collect();
-    let regenerated = existing.is_some();
+    let mut params = param_list(r)?;
+    let gears = stored_gears(r);
+    let old_teeth = existing
+        .as_ref()
+        .and_then(|id| gears.get(&key(id)))
+        .and_then(|g| g.pointer("/params/teeth"))
+        .and_then(Value::as_f64);
+
+    // Earlier builds wrote the gear's sizes as user parameters. Unused ones go; one that a
+    // feature uses is renamed `<name>_<key>_user` and, below, set to follow the sketch.
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for k in ["module", "teeth", "pitch_d", "tip_d", "root_d", "inset"] {
+        let n = pn(k);
+        if let Some(q) = params.iter().find(|q| q.name == n && q.source == "user") {
+            if q.used {
+                let alias = format!("{n}_user");
+                r.run("parameters.rename", json!({"name": n, "new_name": alias}))?;
+                aliases.push((k.to_string(), alias));
+            } else {
+                r.run("parameters.delete", json!({"name": n}))?;
+            }
+        }
+    }
+    if !aliases.is_empty() || params.iter().any(|q| q.source == "user" && q.name.starts_with(&pn(""))) {
+        params = param_list(r)?;
+    }
+    let has_param = |n: &str| params.iter().any(|q| q.name == n);
+
     let rebuild_ms = existing
         .as_ref()
-        .map(|id| downstream_rebuild_ms(&doc, id, &o.name, p.teeth))
+        .map(|id| downstream_rebuild_ms(&doc, id, old_teeth, p.teeth))
         .unwrap_or(0.0);
     // The host stops a plugin after 30 s, and that includes rebuilding what comes after the
     // sketch. When that rebuild is likely to be long, finish without it: the features after the
-    // outline are left rolled back for the user to roll forward, outside the plugin's deadline.
+    // sketch are left rolled back for the user to roll forward, outside the plugin's deadline.
     let defer = rebuild_ms > DEFER_REBUILD_MS;
+
+    // Open the sketch: a new one, or the existing one cleared but for its pitch circle.
+    let sketch_id;
+    let mut pitch_circle = None;
     match &existing {
         Some(id) => {
-            let found = r.run("sketch.inspect", json!({"sketch": id}))?;
-            r.run("sketch.edit", json!({"sketch": id}))?;
-            let old = sketch_contents(&found);
+            sketch_id = id.clone();
+            // What the last run drew, as remembered with the gear: delete exactly that. Reading
+            // the whole sketch back instead is the fallback for a gear with no record, and it
+            // is refused for the largest gears (the host's 1 MiB limit on a command's reply).
+            let drawn_before = gears.get(&key(id)).and_then(|g| {
+                let curves: Vec<String> = g
+                    .get("curves")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|c| c.as_str().map(String::from))
+                    .collect();
+                Some((g.get("pitch_circle")?.as_str()?.to_string(), curves))
+            });
+            let old = match drawn_before {
+                Some((pc, curves)) => {
+                    pitch_circle = Some(pc);
+                    r.run("sketch.edit", json!({"sketch": id}))?;
+                    curves
+                }
+                None => {
+                    let found = r.run("sketch.inspect", json!({"sketch": id}))?;
+                    pitch_circle = dimensioned_curve(&found, &pn("pitch_r"));
+                    r.run("sketch.edit", json!({"sketch": id}))?;
+                    let keep: Vec<String> = pitch_circle.iter().cloned().collect();
+                    sketch_contents(&found, &keep)
+                }
+            };
             if !old.is_empty() {
                 if let Err(e) = r.run("sketch.delete", json!({"entities": old})) {
                     let _ = r.run("sketch.cancel", json!({}));
@@ -216,15 +418,63 @@ pub fn gear_outline<R: Runner>(r: &mut R, p: &Params, o: &OutlineOpts) -> Result
             }
         }
         None => {
-            r.run("sketch.create", json!({"plane": o.plane, "name": sketch}))?;
+            let reply = r.run("sketch.create", json!({"plane": o.plane, "name": sketch}))?;
+            sketch_id = reply.get("sketch").cloned().unwrap_or(Value::Null);
         }
     }
-    // The parameters change while the sketch is open, so the features after it, which may use
-    // them (a twist from the pitch diameter), rebuild once, at Finish.
-    let drawn = write_parameters(r, p, &d, &o.name, &have_params)
-        .and_then(|_| draw_outline(r, p, &seed, &d));
-    let counts = match drawn {
-        Ok(c) => c,
+    let extrude = feature(&o.name).filter(|_| o.entry == Entry::MakeGear);
+    let bore = feature(&format!("{} bore", o.name)).filter(|_| o.entry == Entry::MakeGear);
+    let drawn = (|| -> Result<(String, Vec<String>), String> {
+        // Values changed while the sketch is open rebuild what depends on them once, at Finish.
+        let mut changes = Map::new();
+        let pc = match &pitch_circle {
+            Some(pc) => {
+                changes.insert(pn("pitch_r"), json!(format!("{} mm", d.pitch_d / 2.0)));
+                pc.clone()
+            }
+            None => {
+                // the pitch circle, held by its radius: the one dimension that drives, so that
+                // expressions can use it
+                let c = created(
+                    &r.run(
+                        "sketch.circle.center",
+                        json!({"center": [0.0, 0.0], "diameter": d.pitch_d, "construction": true}),
+                    )?,
+                    "curves",
+                );
+                let dim = r.run("sketch.dimension", json!({"entities": c, "type": "radius"}))?;
+                if let Some(q) = dim.get("param").and_then(Value::as_str) {
+                    rename(r, q, &pn("pitch_r"))?;
+                }
+                c.into_iter().next().unwrap_or_default()
+            }
+        };
+        let curves = draw_outline(r, p, &seed, &d, &pn("inset"))?;
+        if extrude.is_some() && has_param(&pn("face_width")) {
+            changes.insert(pn("face_width"), json!(format!("{} mm", p.face_width)));
+        }
+        if bore.is_some() && p.bore > 0.0 && has_param(&pn("bore_r")) {
+            changes.insert(pn("bore_r"), json!(format!("{} mm", p.bore / 2.0)));
+        }
+        for (k, alias) in &aliases {
+            let target = match k.as_str() {
+                "pitch_d" => format!("2 * {}", pn("pitch_r")),
+                "inset" if p.inset > 0.0 => pn("inset"),
+                "inset" => "0 mm".into(),
+                "module" => format!("{} mm", p.module),
+                "teeth" => format!("{}", p.teeth),
+                "tip_d" => format!("{} mm", d.outer_d),
+                _ => format!("{} mm", d.root_d),
+            };
+            changes.insert(alias.clone(), json!(target));
+        }
+        if !changes.is_empty() {
+            r.run("parameters.change", json!({"changes": changes}))?;
+        }
+        Ok((pc, curves))
+    })();
+    let (pitch_circle, drawn_curves) = match drawn {
+        Ok(v) => v,
         Err(e) => {
             // leave the design as it was: a new sketch is removed, an edited one keeps its old outline
             let _ = r.run("sketch.cancel", json!({}));
@@ -236,35 +486,81 @@ pub fn gear_outline<R: Runner>(r: &mut R, p: &Params, o: &OutlineOpts) -> Result
     } else {
         r.run("sketch.finish", json!({}))?;
     }
-    Ok(json!({
-        "rebuild_deferred": defer,
-        "note": if defer {
+
+    let mut out = summary(p, &d, &seed);
+    if o.entry == Entry::MakeGear {
+        // the extrude: one of the whole outline, no boolean per tooth
+        if extrude.is_none() {
+            let reply = r.run(
+                "solid.extrude",
+                json!({"distance": p.face_width, "sketch": sketch, "operation": "new", "name": o.name, "body_name": o.name}),
+            )?;
+            let id = reply.get("feature").cloned().unwrap_or(json!(o.name));
+            if let Some(q) = feature_input_param(r, &id, "Distance")? {
+                rename(r, &q, &pn("face_width"))?;
+            }
+        }
+        match (&bore, p.bore > 0.0) {
+            (None, true) => {
+                let reply = r.run(
+                    "solid.cylinder",
+                    json!({"diameter": p.bore, "height": pn("face_width"), "operation": "cut", "name": format!("{} bore", o.name)}),
+                )?;
+                let id = reply.get("feature").cloned().unwrap_or(json!(format!("{} bore", o.name)));
+                if let Some(q) = feature_input_param(r, &id, "Radius")? {
+                    rename(r, &q, &pn("bore_r"))?;
+                }
+            }
+            (Some((id, true)), true) => {
+                r.run("timeline.suppress", json!({"feature": id, "suppressed": false}))?;
+            }
+            (Some((id, false)), false) => {
+                r.run("timeline.suppress", json!({"feature": id, "suppressed": true}))?;
+            }
+            _ => {}
+        }
+        out.insert("face_width".into(), json!(p.face_width));
+        out.insert("bore_diameter".into(), json!(p.bore));
+        out.insert("body".into(), json!(o.name));
+    }
+    // remember the settings with the gear, for the Run dialog to fill in when it is selected
+    let record = json!({
+        "entry": o.entry.id(),
+        "name": o.name,
+        "sketch": sketch,
+        "params": remembered_params(p, input),
+        "pitch_circle": pitch_circle,
+        "curves": drawn_curves,
+    });
+    r.run("storage.patch", json!({"patch": {"gears": {key(&sketch_id): record}}}))?;
+
+    out.insert("name".into(), json!(o.name));
+    out.insert("sketch".into(), json!(sketch));
+    out.insert("regenerated".into(), json!(existing.is_some()));
+    out.insert("rebuild_deferred".into(), json!(defer));
+    out.insert(
+        "note".into(),
+        json!(if defer {
             format!("The features after {sketch} are rolled back, not rebuilt: rebuilding them may take about {:.0} s, longer than a plugin may run. Roll the timeline to the end to rebuild them.", rebuild_ms / 1000.0)
         } else {
             String::new()
-        },
-        "sketch": sketch,
-        "regenerated": regenerated,
-        "teeth": p.teeth,
-        "module": p.module,
-        "pitch_diameter": d.pitch_d,
-        "base_diameter": d.base_d,
-        "outer_diameter": d.outer_d,
-        "root_diameter": d.root_d,
-        "root_fillet_radius": seed.root_fillet,
-        "flank_arcs": seed.flank_arcs,
-        "flank_error_mm": seed.flank_error,
-        "patterns": counts,
-    }))
+        }),
+    );
+    Ok(Value::Object(out))
 }
 
-/// Rebuilding the features after the sketch for longer than this is left to the user.
-pub const DEFER_REBUILD_MS: f64 = 15_000.0;
+/// A sketch id as a storage key.
+fn key(id: &Value) -> String {
+    match id {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
 
-/// An estimate of how long the features after the outline sketch take to rebuild: what they took
+/// An estimate of how long the features after the gear's sketch take to rebuild: what they took
 /// last time, grown with the square of the tooth count when it rises (booleans get slower as
 /// bodies gain faces).
-pub fn downstream_rebuild_ms(doc: &Value, sketch_id: &Value, name: &str, teeth: u32) -> f64 {
+pub fn downstream_rebuild_ms(doc: &Value, sketch_id: &Value, old_teeth: Option<f64>, teeth: u32) -> f64 {
     let Some(timeline) = doc.get("timeline").and_then(Value::as_array) else {
         return 0.0;
     };
@@ -277,98 +573,291 @@ pub fn downstream_rebuild_ms(doc: &Value, sketch_id: &Value, name: &str, teeth: 
         .filter(|f| !flag(f, "rolled_back") && !flag(f, "suppressed"))
         .filter_map(|f| f.get("ms").and_then(Value::as_f64))
         .sum();
-    let old_teeth = doc
-        .get("params")
-        .and_then(Value::as_array)
-        .and_then(|a| {
-            a.iter()
-                .find(|q| q.get("name").and_then(Value::as_str) == Some(&format!("{name}_teeth")))
-        })
-        .and_then(|q| q.get("value").and_then(Value::as_f64))
-        .filter(|v| *v > 0.0)
-        .unwrap_or(teeth as f64);
+    let old_teeth = old_teeth.filter(|v| *v > 0.0).unwrap_or(teeth as f64);
     last * (teeth as f64 / old_teeth).max(1.0).powi(2)
 }
 
-/// The seed teeth, their patterns and the construction pitch circle. Returns the tooth count of
-/// each pattern. No bore: a second region would make the features that use the sketch name its
-/// curves one by one, and those names do not survive a redraw.
+/// Draw the outline into the open sketch: the seed tooth copied round the centre, and the base,
+/// tip and root circles as construction with reference radius dimensions, all of them fixed. With an inset, that true outline
+/// turns into construction geometry and the profile is its offset inwards, by a dimension whose
+/// parameter is `inset_param`, so the inset stays visible and editable in the sketch. No bore: a
+/// second region would make the features that use the sketch name its curves one by one, and
+/// those names do not survive a redraw.
 fn draw_outline<R: Runner>(
     r: &mut R,
     p: &Params,
     seed: &gear::Seed,
     d: &gear::Dims,
-) -> Result<Vec<u32>, String> {
-    let per_tooth: usize = seed.segs.iter().map(OSeg::unknowns).sum();
-    let counts = gear::chunks(p.teeth, per_tooth, PATTERN_BUDGET);
+    inset_param: &str,
+) -> Result<Vec<String>, String> {
+    let mut all = Vec::new();
+    for s in &seed.segs {
+        let (cmd, args) = sketch_args(s);
+        all.extend(created(&r.run(cmd, args)?, "curves"));
+    }
+    let per_tooth = all.len();
+    // Copy the teeth drawn so far on round the centre: 1, 2, 4, ... teeth at a time, so 200
+    // teeth take 8 copies. Plain copies carry no pattern relations to solve (the plugin redraws
+    // the whole sketch on every change anyway), so the sketch rebuilds in milliseconds and no
+    // solver group grows past the solver's limit.
     let pitch_deg = 360.0 / p.teeth as f64;
-    // Draw every seed first, then pattern them: a seed drawn after another pattern's copies
-    // would connect to them and join the two patterns into one solver group.
-    let mut seeds: Vec<Vec<String>> = Vec::new();
-    let mut first = 0u32;
-    for &n in &counts {
-        let ang = (first as f64 * pitch_deg).to_radians();
-        let mut ids = Vec::new();
-        for s in &seed.segs {
-            let (cmd, args) = sketch_args(&s.rotated(ang));
-            ids.extend(created_curves(&r.run(cmd, args)?));
+    let mut have = 1u32;
+    while have < p.teeth {
+        let k = have.min(p.teeth - have);
+        let ids = all[..k as usize * per_tooth].to_vec();
+        let reply = r.run(
+            "sketch.move",
+            json!({"entities": ids, "angle": have as f64 * pitch_deg, "center": [0.0, 0.0], "copy": true}),
+        )?;
+        let copies = created(&reply, "curves");
+        if copies.len() != ids.len() {
+            return Err(format!(
+                "copying {} teeth made {} curves instead of {}",
+                k,
+                copies.len(),
+                ids.len()
+            ));
         }
-        seeds.push(ids);
-        first += n;
+        all.extend(copies);
+        have += k;
     }
-    for (ids, &n) in seeds.iter().zip(&counts) {
-        if n > 1 {
-            r.run(
-                "sketch.pattern.circular",
-                json!({"entities": ids, "center": [0.0, 0.0], "count": n, "angle": (n - 1) as f64 * pitch_deg}),
-            )?;
+    // Reference circles: base, tip and root.
+    let mut circles = Vec::new();
+    for dia in [d.base_d, d.outer_d, d.root_d] {
+        circles.extend(created(
+            &r.run(
+                "sketch.circle.center",
+                json!({"center": [0.0, 0.0], "diameter": dia, "construction": true}),
+            )?,
+            "curves",
+        ));
+    }
+    // Fix the drawn outline and the reference circles, so the sketch is fully constrained and
+    // nothing can be dragged out of shape: the plugin redraws it whenever the gear changes.
+    let mut fixed = all.clone();
+    fixed.extend(circles.iter().cloned());
+    r.run("sketch.constraint.fix", json!({"entities": fixed, "fixed": true}))?;
+    // their radii, as reference dimensions: they show the sizes but drive nothing
+    for c in &circles {
+        r.run(
+            "sketch.dimension",
+            json!({"entities": [c], "type": "radius", "if_redundant": "driven"}),
+        )?;
+    }
+    if p.inset > 0.0 {
+        r.run("sketch.construction", json!({"curves": all, "value": true}))?;
+        // the centre is inside the loop, so offsetting towards it insets the whole outline
+        let reply = r.run(
+            "sketch.offset",
+            json!({"curves": [all[0]], "chain": true, "distance": p.inset, "side": [0.0, 0.0]}),
+        )?;
+        if let Some(q) = reply.get("param").and_then(Value::as_str) {
+            rename(r, q, inset_param)?;
         }
+        all.extend(created(&reply, "curves"));
     }
-    r.run(
-        "sketch.circle.center",
-        json!({"center": [0.0, 0.0], "diameter": d.pitch_d, "construction": true}),
-    )?;
-    Ok(counts)
+    // everything drawn here, for the next redraw to delete
+    all.extend(circles);
+    Ok(all)
 }
 
-/// Create or update the user parameters that carry the gear's sizes.
-fn write_parameters<R: Runner>(
-    r: &mut R,
-    p: &Params,
-    d: &gear::Dims,
-    name: &str,
-    have: &[String],
-) -> Result<(), String> {
-    let values: [(&str, f64, &str); 5] = [
-        ("module", p.module, "mm"),
-        ("teeth", p.teeth as f64, ""),
-        ("pitch_d", d.pitch_d, "mm"),
-        ("tip_d", d.outer_d, "mm"),
-        ("root_d", d.root_d, "mm"),
-    ];
-    let comment = format!("Set by the Gears plugin; run Gear outline with name {name} to change it");
-    let mut changes = serde_json::Map::new();
-    for (key, v, unit) in values {
-        let pname = format!("{name}_{key}");
-        let expr = if unit.is_empty() { format!("{v}") } else { format!("{v} {unit}") };
-        if have.contains(&pname) {
-            changes.insert(pname, Value::String(expr));
-        } else {
-            r.run(
-                "parameters.add",
-                json!({"name": pname, "expression": format!("{v}"), "unit": unit, "comment": comment}),
-            )?;
+/// The schema default of a field, where the dialog starts before anything is filled in.
+fn schema_default(field: &str) -> Option<Value> {
+    Some(match field {
+        "size_by" => json!("module"),
+        "module" => json!(2),
+        "pitch_diameter" => json!(40),
+        "teeth" => json!(20),
+        "face_width" => json!(10),
+        "bore_diameter" | "profile_shift" | "inset" | "root_fillet_radius" => json!(0),
+        "pressure_angle" => json!(20),
+        "flank_tolerance" => json!(FLANK_TOLERANCE),
+        "name" => json!("gear"),
+        "plane" => json!("XY"),
+        _ => return None,
+    })
+}
+
+fn same(a: Option<&Value>, b: &Value) -> bool {
+    match (a, b) {
+        (Some(x), y) if x == y => true,
+        (Some(x), y) => match (x.as_f64(), y.as_f64()) {
+            (Some(p), Some(q)) => (p - q).abs() < 1e-12,
+            _ => false,
+        },
+        (None, _) => true,
+    }
+}
+
+/// The remembered gear picked in the dialog's *Gear to change* field: a curve or profile of its
+/// sketch, or for `make-gear` its body.
+fn picked_gear(values: &Value, entry: Entry, gears: &Map<String, Value>) -> Option<Value> {
+    let items = values.get("gear")?.as_array()?;
+    let mine = gears.iter().filter(|(_, g)| g.get("entry").and_then(Value::as_str) == Some(entry.id()));
+    for (id, g) in mine {
+        let name = g.get("name").and_then(Value::as_str).unwrap_or("");
+        let hit = items.iter().any(|it| {
+            it.get("sketch").map(key).as_deref() == Some(id.as_str())
+                || (entry == Entry::MakeGear
+                    && it.get("type").and_then(Value::as_str) == Some("body")
+                    && it.get("name").and_then(Value::as_str) == Some(name))
+        });
+        if hit {
+            return Some(g.clone());
         }
     }
-    if !changes.is_empty() {
-        r.run("parameters.change", json!({"changes": changes}))?;
+    None
+}
+
+/// A gear name the design does not use yet: gear, gear2, gear3 ...
+fn free_name<R: Runner>(r: &mut R) -> Option<String> {
+    let doc = r
+        .run("document.inspect", json!({"bodies": "names", "sketches": false, "timeline": "summary", "measure": false}))
+        .ok()?;
+    let mut taken: Vec<String> = named(&doc, "sketches").into_iter().map(|(n, _)| n).collect();
+    taken.extend(named(&doc, "timeline").into_iter().map(|(n, _)| n));
+    if let Some(b) = doc.get("bodies").and_then(Value::as_array) {
+        taken.extend(b.iter().filter_map(|x| x.as_str().or_else(|| x.get("name")?.as_str()).map(String::from)));
     }
-    Ok(())
+    let params: Vec<String> = param_list(r).ok()?.into_iter().map(|q| q.name).collect();
+    (1..1000)
+        .map(|i| if i == 1 { "gear".to_string() } else { format!("gear{i}") })
+        .find(|n| {
+            let prefix = format!("{n}_");
+            ![n.clone(), format!("{n} profile"), format!("{n} outline"), format!("{n} bore")]
+                .iter()
+                .any(|t| taken.contains(t))
+                && !params.iter().any(|q| q.starts_with(&prefix))
+        })
+}
+
+/// The Run dialog's computed fields, from its current values.
+/// * With a gear made by this entry picked in *Gear to change*, its remembered settings (and the face width, bore
+///   and inset as they are now in the design, which may have been edited there) fill the fields,
+///   so Run changes that gear in place.
+/// * Otherwise `make-gear` proposes a name no gear uses yet.
+/// * The size field not in use (module or pitch diameter) follows the other and the tooth count.
+/// * The root fillet shows the standard radius for the gear until you type one.
+/// * Hints give the gear's diameters and the largest inset.
+///
+/// The dialog never overwrites a field the user has typed in, whatever this returns.
+pub fn dialog_patches<R: Runner>(r: &mut R, entry: &str, values: &Value) -> Value {
+    let mut out = Map::new();
+    let Some(entry) = Entry::from_id(entry) else {
+        return Value::Object(out);
+    };
+    let mut eff = values.as_object().cloned().unwrap_or_default();
+    let picked = values.get("gear").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    let gears = if picked { stored_gears(r) } else { Map::new() };
+    let mut fillet_given = false;
+    if let Some(g) = picked_gear(values, entry, &gears) {
+        let mut fill = g.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+        let name = g.get("name").and_then(Value::as_str).unwrap_or("gear").to_string();
+        fill.insert("name".into(), json!(name));
+        if entry == Entry::Outline {
+            fill.remove("plane");
+        }
+        // what may have been changed in the design since, through the parameters
+        if let Ok(ps) = param_list(r) {
+            let get = |k: &str| ps.iter().find(|q| q.name == format!("{name}_{k}")).map(|q| q.value);
+            if let Some(v) = get("face_width") {
+                fill.insert("face_width".into(), json!(v));
+            }
+            if let Some(v) = get("bore_r") {
+                if fill.get("bore_diameter").and_then(Value::as_f64).unwrap_or(0.0) > 0.0 {
+                    fill.insert("bore_diameter".into(), json!(v * 2.0));
+                }
+            }
+            if let Some(v) = get("inset") {
+                fill.insert("inset".into(), json!(v));
+            }
+        }
+        for (k, v) in fill {
+            if k == "root_fillet_radius" && v.as_f64() == Some(0.0) {
+                continue;
+            }
+            if k == "root_fillet_radius" {
+                fillet_given = true;
+            }
+            // a field still at its schema default has not been touched: take the remembered value
+            if schema_default(&k).is_some_and(|d| same(eff.get(&k), &d)) {
+                eff.insert(k.clone(), v.clone());
+            }
+            out.insert(k, json!({"value": v}));
+        }
+    } else if entry == Entry::MakeGear {
+        if let Some(n) = free_name(r) {
+            if same(eff.get("name"), &json!("gear")) {
+                eff.insert("name".into(), json!(n));
+            }
+            out.insert("name".into(), json!({"default": n, "value": n}));
+        }
+    }
+
+    let eff = Value::Object(eff);
+    let p = parse_params(&eff);
+    if p.teeth == 0 || !(p.module.is_finite() && p.module > 0.0) {
+        return Value::Object(out);
+    }
+    let d = gear::dims(&p);
+    let round = |x: f64| (x * 1e6).round() / 1e6;
+    // add to a field's patch, keeping what is there unless `over`
+    let mut put = |field: &str, patch: Value, over: bool| {
+        let o = out.entry(field.to_string()).or_insert_with(|| json!({}));
+        if let (Some(o), Some(patch)) = (o.as_object_mut(), patch.as_object()) {
+            for (k, v) in patch {
+                if over || !o.contains_key(k) {
+                    o.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    };
+    if p.by_pitch_diameter {
+        put(
+            "module",
+            json!({"value": round(p.module), "hint": format!("pitch diameter / teeth = {:.4} mm", p.module)}),
+            true,
+        );
+    } else {
+        put(
+            "pitch_diameter",
+            json!({"value": round(d.pitch_d), "hint": format!("module x teeth = {:.4} mm", d.pitch_d)}),
+            true,
+        );
+    }
+    put(
+        "teeth",
+        json!({"hint": format!(
+            "pitch {} mm, outer {} mm, root {} mm (diameters)",
+            round(d.pitch_d), round(d.outer_d), round(d.root_d)
+        )}),
+        false,
+    );
+    match gear::standard_root_fillet(&p) {
+        Ok(f) => {
+            let f = round(f);
+            let hint = if (f - round(0.3 * p.module)).abs() < 1e-9 {
+                format!("standard: {f} mm (0.3 x module)")
+            } else {
+                format!("standard: {f} mm (0.3 x module would not fit the gap)")
+            };
+            // until a radius is typed (or remembered), the field shows the standard one
+            let patch = if fillet_given {
+                json!({"hint": hint})
+            } else {
+                json!({"value": f, "default": f, "hint": hint})
+            };
+            put("root_fillet_radius", patch, false);
+        }
+        Err(e) => put("root_fillet_radius", json!({"hint": e}), false),
+    }
+    put("inset", json!({"hint": format!("at most {} mm (0.2 x module)", round(0.2 * p.module))}), false);
+    Value::Object(out)
 }
 
 #[cfg(target_arch = "wasm32")]
 mod guest {
-    wit_bindgen::generate!({ path: "wit", world: "command-plugin" });
+    wit_bindgen::generate!({ path: "wit", world: "command-dialog-plugin" });
 
     use super::*;
     use craft::plugin::{
@@ -389,46 +878,36 @@ mod guest {
     struct Gears;
     impl exports::craft::plugin::entry::Guest for Gears {
         fn execute(entry: String, params: String) -> Result<String, PluginError> {
-            match entry.as_str() {
-                "make-gear" => {
-                    let v: Value = serde_json::from_str(&params).unwrap_or(json!({}));
-                    let p = parse_params(&v);
-                    if let Err((field, reason)) = gear::validate(&p) {
-                        return Err(PluginError::InvalidInput(FieldFailure { field, reason }));
-                    }
-                    log::log(
-                        log::Level::Info,
-                        &format!("making a {}-tooth gear, module {}", p.teeth, p.module),
-                    );
-                    match make_gear(&mut Host, &p) {
-                        Ok(v) => Ok(v.to_string()),
-                        Err(e) => Err(PluginError::Trap(e)),
-                    }
-                }
-                "gear-outline" => {
-                    let v: Value = serde_json::from_str(&params).unwrap_or(json!({}));
-                    // the outline has no bore and no face width: those belong to the features built on it
-                    let p = Params { bore: 0.0, ..parse_params(&v) };
-                    let o = parse_outline_opts(&v);
-                    if let Err((field, reason)) =
-                        gear::validate_outline(&p).and_then(|_| validate_outline_opts(&o))
-                    {
-                        return Err(PluginError::InvalidInput(FieldFailure { field, reason }));
-                    }
-                    log::log(
-                        log::Level::Info,
-                        &format!("drawing the outline of a {}-tooth gear, module {}", p.teeth, p.module),
-                    );
-                    match gear_outline(&mut Host, &p, &o) {
-                        Ok(v) => Ok(v.to_string()),
-                        Err(e) => Err(PluginError::Trap(e)),
-                    }
-                }
-                other => Err(PluginError::InvalidInput(FieldFailure {
+            let Some(e) = Entry::from_id(&entry) else {
+                return Err(PluginError::InvalidInput(FieldFailure {
                     field: "entry".into(),
-                    reason: format!("unknown entry {other}"),
-                })),
+                    reason: format!("unknown entry {entry}"),
+                }));
+            };
+            let v: Value = serde_json::from_str(&params).unwrap_or(json!({}));
+            let mut p = parse_params(&v);
+            if e == Entry::Outline {
+                // the outline has no bore and no face width: those belong to the features built on it
+                p.bore = 0.0;
             }
+            let o = parse_opts(e, &v);
+            if let Err((field, reason)) = validate_input(&p, &o) {
+                return Err(PluginError::InvalidInput(FieldFailure { field, reason }));
+            }
+            log::log(
+                log::Level::Info,
+                &format!("{}: gear {}, {} teeth, module {}", entry, o.name, p.teeth, p.module),
+            );
+            match build(&mut Host, &p, &o, &v) {
+                Ok(v) => Ok(v.to_string()),
+                Err(e) => Err(PluginError::Trap(e)),
+            }
+        }
+    }
+    impl exports::craft::plugin::dialog_provider::Guest for Gears {
+        fn update_fields(entry: String, values: String) -> Result<String, PluginError> {
+            let v: Value = serde_json::from_str(&values).unwrap_or(json!({}));
+            Ok(dialog_patches(&mut Host, &entry, &v).to_string())
         }
     }
     export!(Gears);
@@ -437,6 +916,18 @@ mod guest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers read commands from canned replies, as the host would in the dialog hook.
+    struct Canned(Vec<(&'static str, Value)>);
+    impl Runner for Canned {
+        fn run(&mut self, command: &str, _args: Value) -> Result<Value, String> {
+            self.0
+                .iter()
+                .find(|(c, _)| *c == command)
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| format!("{command}: not available"))
+        }
+    }
 
     #[test]
     fn rebuild_estimate_counts_only_what_follows_the_sketch() {
@@ -448,24 +939,133 @@ mod tests {
                 {"id": 4, "ms": 9000.0, "suppressed": true},
                 {"id": 5, "ms": 7000.0, "rolled_back": true},
             ],
-            "params": [{"name": "g_teeth", "value": 40.0}],
         });
         let id = json!(2);
         // same tooth count: what it took last time
-        assert_eq!(downstream_rebuild_ms(&doc, &id, "g", 40), 2000.0);
+        assert_eq!(downstream_rebuild_ms(&doc, &id, Some(40.0), 40), 2000.0);
         // fewer teeth: no smaller than last time
-        assert_eq!(downstream_rebuild_ms(&doc, &id, "g", 20), 2000.0);
+        assert_eq!(downstream_rebuild_ms(&doc, &id, Some(40.0), 20), 2000.0);
         // twice the teeth: four times as long
-        assert_eq!(downstream_rebuild_ms(&doc, &id, "g", 80), 8000.0);
-        // no such parameter: taken as unchanged
-        assert_eq!(downstream_rebuild_ms(&doc, &id, "other", 80), 2000.0);
-        assert_eq!(downstream_rebuild_ms(&doc, &json!(99), "g", 80), 0.0);
+        assert_eq!(downstream_rebuild_ms(&doc, &id, Some(40.0), 80), 8000.0);
+        // no earlier tooth count known: taken as unchanged
+        assert_eq!(downstream_rebuild_ms(&doc, &id, None, 80), 2000.0);
+        assert_eq!(downstream_rebuild_ms(&doc, &json!(99), Some(40.0), 80), 0.0);
     }
 
     #[test]
-    fn outline_options_are_checked() {
+    fn size_by_module_or_pitch_diameter() {
+        let p = parse_params(&json!({"module": 1.5, "teeth": 30}));
+        assert_eq!((p.module, p.by_pitch_diameter), (1.5, false));
+        let p = parse_params(&json!({"size_by": "pitch_diameter", "module": 1.5, "pitch_diameter": 60, "teeth": 30}));
+        assert_eq!((p.module, p.by_pitch_diameter), (2.0, true));
+        let p = parse_params(&json!({"size_by": "module", "module": 1.5, "pitch_diameter": 60, "teeth": 30}));
+        assert_eq!(p.module, 1.5);
+        let p = parse_params(&json!({"pitch_diameter": 256, "teeth": 128}));
+        assert_eq!((p.module, p.by_pitch_diameter), (2.0, true));
+        let p = parse_params(&json!({"pitch_diameter": 40000, "teeth": 20}));
+        assert_eq!(gear::validate(&p).unwrap_err().0, "pitch_diameter");
+    }
+
+    #[test]
+    fn dialog_follows_the_size_in_use() {
+        let mut none = Canned(vec![]);
+        let by_m = dialog_patches(&mut none, "gear-outline", &json!({"size_by": "module", "module": 2, "pitch_diameter": 10, "teeth": 30}));
+        assert_eq!(by_m["pitch_diameter"]["value"], json!(60.0));
+        assert!(by_m.get("module").is_none());
+        let by_d = dialog_patches(&mut none, "gear-outline", &json!({"size_by": "pitch_diameter", "module": 2, "pitch_diameter": 75, "teeth": 30}));
+        assert_eq!(by_d["module"]["value"], json!(2.5));
+        // the fillet shows the standard radius for that module, not 0
+        assert_eq!(by_d["root_fillet_radius"]["value"], json!(0.75));
+        assert!(by_d["root_fillet_radius"]["hint"].as_str().unwrap().contains("0.75"));
+    }
+
+    #[test]
+    fn dialog_fills_in_the_selected_gear() {
+        let stored = json!({"document": {"gears": {
+            "4": {"entry": "make-gear", "name": "spur", "sketch": "spur profile",
+                  "params": {"size_by": "module", "module": 1.5, "teeth": 33, "face_width": 8,
+                             "bore_diameter": 6, "root_fillet_radius": 0, "inset": 0.1}},
+            "7": {"entry": "gear-outline", "name": "pinion", "sketch": "pinion outline",
+                  "params": {"size_by": "pitch_diameter", "pitch_diameter": 30, "teeth": 15, "root_fillet_radius": 0.5}},
+        }}});
+        let params = json!({"parameters": [
+            {"name": "spur_face_width", "source": "feature", "value": 12.0, "used_by": []},
+            {"name": "spur_bore_r", "source": "feature", "value": 4.0, "used_by": []},
+        ]});
+        let defaults = json!({"size_by": "module", "module": 2, "pitch_diameter": 40, "teeth": 20, "face_width": 10,
+                              "bore_diameter": 0, "root_fillet_radius": 0, "inset": 0, "name": "gear"});
+        // the body of a gear made by make-gear: its settings, with the face width and bore as edited since
+        let mut r = Canned(vec![
+            ("storage.get", stored.clone()),
+            ("parameters.list", params.clone()),
+        ]);
+        let with = |pick: Value| {
+            let mut v = defaults.clone();
+            v["gear"] = json!([pick]);
+            v
+        };
+        let out = dialog_patches(&mut r, "make-gear", &with(json!({"type": "body", "name": "spur"})));
+        assert_eq!(out["name"]["value"], json!("spur"));
+        assert_eq!(out["teeth"]["value"], json!(33));
+        assert_eq!(out["face_width"]["value"], json!(12.0));
+        assert_eq!(out["bore_diameter"]["value"], json!(8.0));
+        assert_eq!(out["pitch_diameter"]["value"], json!(49.5));
+        assert_eq!(out["root_fillet_radius"]["value"], json!(0.45));
+        // a curve of an outline sketch, in the outline dialog: its own fillet radius
+        let mut r = Canned(vec![
+            ("storage.get", stored.clone()),
+            ("parameters.list", params.clone()),
+        ]);
+        let out = dialog_patches(&mut r, "gear-outline", &with(json!({"type": "external_sketch_curve", "sketch": 7, "id": "a3"})));
+        assert_eq!(out["name"]["value"], json!("pinion"));
+        assert_eq!(out["module"]["value"], json!(2.0));
+        assert_eq!(out["root_fillet_radius"]["value"], json!(0.5));
+        // the outline's profile is not a make-gear gear: nothing filled in, a free name proposed
+        let mut r = Canned(vec![
+            ("storage.get", stored),
+            ("parameters.list", params),
+            ("document.inspect", json!({"sketches": [{"name": "gear profile", "id": 1}], "timeline": [], "bodies": ["gear"]})),
+        ]);
+        let out = dialog_patches(&mut r, "make-gear", &with(json!({"type": "profile", "sketch": 7, "index": 0})));
+        assert_eq!(out["name"]["value"], json!("gear2"));
+        assert!(out.get("teeth").unwrap().get("value").is_none());
+    }
+
+    #[test]
+    fn remembered_fillet_follows_the_module_when_standard() {
+        let v = json!({"module": 2, "teeth": 20, "root_fillet_radius": 0.6});
+        assert_eq!(remembered_params(&parse_params(&v), &v)["root_fillet_radius"], json!(0.0));
+        let v = json!({"module": 2, "teeth": 20, "root_fillet_radius": 0.9});
+        assert_eq!(remembered_params(&parse_params(&v), &v)["root_fillet_radius"], json!(0.9));
+    }
+
+    #[test]
+    fn redraw_keeps_the_pitch_circle() {
+        let found = json!({
+            "curves": [{"id": "a1"}, {"id": "c1"}, {"id": "c2"}],
+            "points": [{"id": "origin"}, {"id": "c1.center"}, {"id": "c2.center"}, {"id": "c10.center"}],
+            "constraints": [{"type": "radius", "c": 1, "param": "g_pitch_r"}, {"type": "radius", "c": 2}],
+        });
+        let keep = dimensioned_curve(&found, "g_pitch_r").unwrap();
+        assert_eq!(keep, "c1");
+        assert_eq!(sketch_contents(&found, &[keep]), vec!["a1", "c2", "c2.center", "c10.center"]);
+    }
+
+    #[test]
+    fn fillet_inset_and_tolerance_are_read() {
+        let p = parse_params(&json!({}));
+        assert_eq!((p.root_fillet, p.inset, p.tolerance), (None, 0.0, FLANK_TOLERANCE));
+        let p = parse_params(&json!({"root_fillet_radius": 0.8, "inset": 0.1, "flank_tolerance": 0.005}));
+        assert_eq!((p.root_fillet, p.inset, p.tolerance), (Some(0.8), 0.1, 0.005));
+        assert!(gear::validate(&p).is_ok());
+        assert_eq!(gear::validate(&parse_params(&json!({"inset": 0.5}))).unwrap_err().0, "inset");
+        assert_eq!(gear::validate(&parse_params(&json!({"root_fillet_radius": -1}))).unwrap_err().0, "root_fillet_radius");
+    }
+
+    #[test]
+    fn names_are_checked() {
         let ok = |n: &str, pl: &str| {
-            validate_outline_opts(&OutlineOpts { name: n.into(), plane: pl.into() }).is_ok()
+            validate_opts(&Opts { entry: Entry::Outline, name: n.into(), plane: pl.into() }).is_ok()
         };
         assert!(ok("gear", "XY") && ok("pinion_2", "YZ") && ok("_g", "XZ"));
         assert!(!ok("2gear", "XY") && !ok("my gear", "XY") && !ok("", "XY") && !ok("g", "AB"));
