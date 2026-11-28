@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark: the finished spur gear from this build's `make-gear` (outline sketch, one extrude)
+"""Benchmark: the finished spur gear from this build's `make-gear` (outline sketch, one sweep)
 against the original construction of release 0.1.1 (tooth wedge on a hub, circular pattern of
 the tooth feature).
 
@@ -39,7 +39,7 @@ def approval(pkg):
     return r.get("result", r)["approval"]
 
 
-METHODS = {"outline + extrude (this build)": (PKG, approval(PKG), 200)}
+METHODS = {"outline + sweep (this build)": (PKG, approval(PKG), 200)}
 if BASE:
     METHODS = {"wedge + pattern (0.1.1)": (BASE, approval(BASE), 80), **METHODS}
 

@@ -279,7 +279,7 @@ def make_gear_options(label):
     check(f"{label}: bore 8", any(abs(r - 4) < 1e-6 for r in rs))
     check(f"{label}: one closed solid", len(res[2]["bodies"]) == 1 and res[2]["bodies"][0]["closed"])
     timeline = [f["name"] for f in res[3]["timeline"]]
-    check(f"{label}: features named after the gear", timeline == ["spur profile", "spur", "spur bore"], str(timeline))
+    check(f"{label}: features named after the gear", timeline == ["spur profile", "spur path", "spur", "spur bore"], str(timeline))
     # the same name again: 30 teeth, wider, no bore, standard fillet; the same features change
     q2 = dict(name="spur", module=2, teeth=30, face_width=12, bore_diameter=0, inset=0)
     res, _ = run([entry(q2), {"command": "model.faces", "params": {"body": "spur"}}, {"command": "inspect.measure", "params": {}}, tl,

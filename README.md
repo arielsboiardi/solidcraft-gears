@@ -137,18 +137,24 @@ Each flank is drawn as 3-point arcs through the involute, as many as it takes to
 
 ## Performance
 
-`make-gear` used to build the gear the textbook-CAD way: a hub cylinder, one tooth wedge extruded onto it, a circular pattern of that tooth feature and the bore. Since 0.3.0 it draws the whole outline and extrudes it once, and since 0.4.0 it copies the tooth round the sketch instead of patterning it. The same gear (module 2, face width 10 mm, no bore) made both ways, headless `solidcraft-cli` (SolidCraft 0.50.0, Apple M5 Max), median of three fresh runs that agreed within 1 %. *Create* is the plugin run; *rebuild* is the sum of the timeline features' build times, what a parameter change costs.
+`make-gear` used to build the gear the textbook-CAD way: a hub cylinder, one tooth wedge extruded onto it, a circular pattern of that tooth feature and the bore. Now it draws the whole outline in one sketch (one tooth copied round the centre, not patterned) and sweeps it up the axis once. The same gear (module 2, face width 10 mm, no bore) made both ways, headless `solidcraft-cli` (SolidCraft 0.51.1, Apple M5 Max), median of three fresh runs. *Create* is the plugin run; *rebuild* is the sum of the timeline features' build times, what a parameter change costs.
 
-| Teeth | 0.1.1 wedge + pattern: create | rebuild | 0.4.0 outline + extrude: create | rebuild | Volume difference |
-|---|---|---|---|---|---|
-| 20 | 0.87 s | 0.69 s | 0.88 s | 0.69 s | +0.35 mm³ (0.003 %) |
-| 40 | 1.76 s | 1.46 s | 1.40 s | 1.12 s | +0.46 mm³ |
-| 60 | 2.95 s | 2.51 s | 1.84 s | 1.51 s | +0.55 mm³ |
-| 80 | 5.88 s | 5.29 s | 2.27 s | 1.76 s | +0.40 mm³ |
-| 128 | (over the 80 cap) | | 4.51 s | 3.61 s | |
-| 200 | (over the 80 cap) | | 7.37 s | 6.00 s | |
+| Teeth | 0.1.1 wedge + pattern: create / rebuild | 0.7.0 outline + sweep: create / rebuild | Rebuild speed-up | Volume difference |
+|---|---|---|---|---|
+| 20 | 0.96 s / 0.80 s | 0.56 s / 0.36 s | 2.2× | +0.35 mm³ (0.003 %) |
+| 40 | 1.80 s / 1.54 s | 0.94 s / 0.65 s | 2.4× | +0.46 mm³ |
+| 60 | 2.85 s / 2.47 s | 1.26 s / 0.92 s | 2.7× | +0.55 mm³ |
+| 80 | 4.54 s / 4.03 s | 1.54 s / 1.04 s | 3.9× | +0.40 mm³ |
+| 128 | (over the 80 cap) | 3.42 s / 2.54 s | | |
+| 200 | (over the 80 cap) | 5.65 s / 4.29 s | | |
 
-The pattern of tooth features grows faster than linearly, because each tooth is a boolean on a body that keeps gaining faces; one extrude of the whole outline grows about linearly. At 20 teeth the two are level, at 80 the outline rebuilds 3 times faster, and it goes on to 200 teeth. Copying the tooth instead of patterning it (0.3.0 used sketch patterns) took the sketch itself from 0.8 s to 20 ms at 200 teeth and the whole run from 11.7 s to 7.4 s. The outline gear has more faces (each flank is one to five arcs instead of one spline: 642 against 482 at 80 teeth); a looser `flank_tolerance` gives fewer. The gap is far wider for helical gears: an 80-tooth helical gear made as one twisted tooth sweep plus a feature pattern took about 45 s in SolidCraft 0.49.1, against 1.7 s for one twisted sweep of the outline. To repeat it, with an unpacked 0.1.1 release as the baseline:
+- **No boolean per tooth.** The pattern of tooth features grows faster than linearly, because each tooth is a boolean on a body that keeps gaining faces; one feature of the whole outline grows about linearly, and it goes on to 200 teeth.
+- **Copies, not sketch patterns.** Copying the tooth instead of patterning it (0.3.0 used sketch patterns) took the sketch itself from 0.8 s to 20 ms at 200 teeth.
+- **A sweep, not an extrude.** A sweep with no twist makes exactly the body an extrude would (same volume, same faces), but the kernel's sweep is 25 to 45 % faster than its extrude on this outline (at 80 teeth, 1.07 s against 1.75 s of rebuild), and it lets a gear turn helical in place.
+- **Helical gears.** A twisted sweep of the outline takes about 2.9 s at 80 teeth and 6.5 s at 200. Made as one twisted tooth sweep plus a feature pattern, an 80-tooth helical gear took about 45 s (SolidCraft 0.49.1).
+- **Arcs, not splines.** Each flank is one to five arcs within `flank_tolerance` of the involute, so the gear has more faces than the spline flanks of 0.1.1 (642 against 482 at 80 teeth). Arcs sweep into cylindrical faces, which the kernel handles far faster: the same outline with one spline per flank had fewer faces but took about 30 % longer to extrude and twice as long to sweep with a twist. A looser `flank_tolerance` gives fewer arcs.
+
+To repeat the table, with an unpacked 0.1.1 release as the baseline:
 
 ```
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli python3 tests/bench.py [package-dir] [runs] [baseline-package-dir]
@@ -160,9 +166,9 @@ SOLIDCRAFT_CLI=/path/to/solidcraft-cli python3 tests/bench.py [package-dir] [run
 - Profile shift x moves the cutter: outer diameter m (z + 2 + 2x), root diameter m (z - 2.5 + 2x), and the tooth thickness on the pitch circle becomes m (pi/2 + 2 x tan a).
 - Each flank is an involute of the base circle (radius m z cos a / 2), drawn as 3-point arcs through points computed exactly from the involute equations, as many arcs as it takes to stay within 1 µm of the true curve. Below the base circle (small tooth counts) the flank continues radially.
 - The root fillet is a circle tangent to both the root circle and the flank, of the radius you give or by default 0.3 m. It is an approximation of the true trochoidal root a hob would cut. The default shrinks on its own if the gap is too narrow; a radius you give that does not fit is refused, with the largest that does.
-- The whole gear is one closed outline in one sketch (one tooth copied round the centre), extruded once. With an inset, that outline is construction and the profile is its offset. There is no boolean per tooth, so the build grows about linearly with the tooth count (see Performance).
+- The whole gear is one closed outline in one sketch (one tooth copied round the centre), swept up the axis once (with a twist for a helical gear). With an inset, that outline is construction and the profile is its offset. There is no boolean per tooth, so the build grows about linearly with the tooth count (see Performance).
 
-Not modelled: undercut for very small tooth counts (hence the minimum of 8), backlash, bevel teeth and tip relief. Helical and herringbone gears are built by hand on `gear-outline` (below).
+Not modelled: undercut for very small tooth counts (hence the minimum of 8), backlash, bevel teeth and tip relief. Herringbone gears are built by hand on `gear-outline` (below).
 
 ## Tests
 
