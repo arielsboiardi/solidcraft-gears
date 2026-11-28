@@ -8,7 +8,7 @@
 //!
 //! Each gear has a name. Run again with the same name, either entry redraws the same sketch in
 //! place, so the features built on it follow. The values a feature can use live in the sketch and
-//! its features as named parameters (`<name>_pitch_r`, `<name>_inset`, `<name>_face_width`,
+//! its features as named parameters (`<name>_module`, `<name>_pitch_r`, `<name>_inset`, `<name>_face_width`,
 //! `<name>_bore_r`). The settings each gear was made with are kept in the design (plugin
 //! storage), and the Run dialog fills them in when that gear is selected.
 //!
@@ -311,7 +311,8 @@ fn summary(p: &Params, d: &gear::Dims, seed: &gear::Seed) -> Map<String, Value> 
 ///
 /// The gear's sketch (`<name> profile` for `make-gear`, `<name> outline` for `gear-outline`) is
 /// created the first time. Afterwards it is opened, cleared and redrawn, so the features built on
-/// it follow; its pitch circle and that circle's radius parameter `<name>_pitch_r` are kept, so
+/// it follow; its construction geometry and the sketch parameters it holds (`<name>_pitch_r`
+/// and the rest, see [`draw_construction`]) are kept and take the new values, so
 /// expressions that use it (a helical twist) follow too. `make-gear` adds the extrude `<name>`
 /// (body `<name>`, distance parameter `<name>_face_width`) and the bore `<name> bore` (radius
 /// parameter `<name>_bore_r`), and on a redraw changes those instead. `input` is the entry's
@@ -378,27 +379,36 @@ pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Resul
     // sketch are left rolled back for the user to roll forward, outside the plugin's deadline.
     let defer = rebuild_ms > DEFER_REBUILD_MS;
 
+    // A feature made on a profile picked in the app holds that profile as the exact curves round
+    // it, and a redraw draws new curves: the feature would lose its profile and Finish would
+    // refuse. Such features are switched to every profile of the sketch (the gear's sketch has
+    // one), made while they are rolled back so that nothing rebuilds twice.
+    let restore_marker = match &existing {
+        Some(id) => repoint_profiles(r, &doc, id)?,
+        None => None,
+    };
+
     // Open the sketch: a new one, or the existing one cleared but for its pitch circle.
     let sketch_id;
     let mut pitch_circle = None;
+    // the construction curves kept from the last run (they hold the sketch parameters)
+    let mut construction: Option<Vec<String>> = None;
     match &existing {
         Some(id) => {
             sketch_id = id.clone();
             // What the last run drew, as remembered with the gear: delete exactly that. Reading
             // the whole sketch back instead is the fallback for a gear with no record, and it
             // is refused for the largest gears (the host's 1 MiB limit on a command's reply).
+            let ids = |g: &Value, k: &str| -> Option<Vec<String>> {
+                Some(g.get(k)?.as_array()?.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+            };
             let drawn_before = gears.get(&key(id)).and_then(|g| {
-                let curves: Vec<String> = g
-                    .get("curves")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(|c| c.as_str().map(String::from))
-                    .collect();
-                Some((g.get("pitch_circle")?.as_str()?.to_string(), curves))
+                Some((g.get("pitch_circle")?.as_str()?.to_string(), ids(g, "curves")?, ids(g, "construction")))
             });
             let old = match drawn_before {
-                Some((pc, curves)) => {
+                Some((pc, curves, kept)) => {
                     pitch_circle = Some(pc);
+                    construction = kept;
                     r.run("sketch.edit", json!({"sketch": id}))?;
                     curves
                 }
@@ -406,6 +416,13 @@ pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Resul
                     let found = r.run("sketch.inspect", json!({"sketch": id}))?;
                     pitch_circle = dimensioned_curve(&found, &pn("pitch_r"));
                     r.run("sketch.edit", json!({"sketch": id}))?;
+                    if pitch_circle.is_some() {
+                        // it may follow parameters about to be deleted with their curves
+                        r.run(
+                            "parameters.change",
+                            json!({"name": pn("pitch_r"), "expression": format!("{} mm", d.pitch_d / 2.0)}),
+                        )?;
+                    }
                     let keep: Vec<String> = pitch_circle.iter().cloned().collect();
                     sketch_contents(&found, &keep)
                 }
@@ -424,32 +441,24 @@ pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Resul
     }
     let extrude = feature(&o.name).filter(|_| o.entry == Entry::MakeGear);
     let bore = feature(&format!("{} bore", o.name)).filter(|_| o.entry == Entry::MakeGear);
-    let drawn = (|| -> Result<(String, Vec<String>), String> {
+    let drawn = (|| -> Result<(Vec<String>, Vec<String>), String> {
         // Values changed while the sketch is open rebuild what depends on them once, at Finish.
         let mut changes = Map::new();
-        let pc = match &pitch_circle {
-            Some(pc) => {
-                changes.insert(pn("pitch_r"), json!(format!("{} mm", d.pitch_d / 2.0)));
-                pc.clone()
-            }
-            None => {
-                // the pitch circle, held by its radius: the one dimension that drives, so that
-                // expressions can use it
-                let c = created(
-                    &r.run(
-                        "sketch.circle.center",
-                        json!({"center": [0.0, 0.0], "diameter": d.pitch_d, "construction": true}),
-                    )?,
-                    "curves",
-                );
-                let dim = r.run("sketch.dimension", json!({"entities": c, "type": "radius"}))?;
-                if let Some(q) = dim.get("param").and_then(Value::as_str) {
-                    rename(r, q, &pn("pitch_r"))?;
+        let kept = construction.clone().filter(|c| !c.is_empty());
+        let construction = match kept {
+            Some(c) => {
+                // the construction stays: its parameters take the new values
+                for (n, e) in construction_values(p, &pn) {
+                    changes.insert(n, json!(e));
                 }
-                c.into_iter().next().unwrap_or_default()
+                for k in ["module", "tooth_angle"] {
+                    r.run("parameters.comment", json!({"name": pn(k), "comment": construction_comment(k, p, &seed)}))?;
+                }
+                c
             }
+            None => draw_construction(r, p, &d, &seed, &pn, pitch_circle.clone())?,
         };
-        let curves = draw_outline(r, p, &seed, &d, &pn("inset"))?;
+        let curves = draw_outline(r, p, &seed, &pn("inset"))?;
         if extrude.is_some() && has_param(&pn("face_width")) {
             changes.insert(pn("face_width"), json!(format!("{} mm", p.face_width)));
         }
@@ -461,19 +470,19 @@ pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Resul
                 "pitch_d" => format!("2 * {}", pn("pitch_r")),
                 "inset" if p.inset > 0.0 => pn("inset"),
                 "inset" => "0 mm".into(),
-                "module" => format!("{} mm", p.module),
+                "module" => pn("module"),
                 "teeth" => format!("{}", p.teeth),
-                "tip_d" => format!("{} mm", d.outer_d),
-                _ => format!("{} mm", d.root_d),
+                "tip_d" => format!("2 * {}", pn("tip_r")),
+                _ => format!("2 * {}", pn("root_r")),
             };
             changes.insert(alias.clone(), json!(target));
         }
         if !changes.is_empty() {
             r.run("parameters.change", json!({"changes": changes}))?;
         }
-        Ok((pc, curves))
+        Ok((construction, curves))
     })();
-    let (pitch_circle, drawn_curves) = match drawn {
+    let (construction, drawn_curves) = match drawn {
         Ok(v) => v,
         Err(e) => {
             // leave the design as it was: a new sketch is removed, an edited one keeps its old outline
@@ -485,6 +494,9 @@ pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Resul
         r.run("sketch.finish", json!({"restore_marker": false}))?;
     } else {
         r.run("sketch.finish", json!({}))?;
+        if let Some(m) = restore_marker {
+            r.run("timeline.rollback", json!({"position": m}))?;
+        }
     }
 
     let mut out = summary(p, &d, &seed);
@@ -529,7 +541,8 @@ pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Resul
         "name": o.name,
         "sketch": sketch,
         "params": remembered_params(p, input),
-        "pitch_circle": pitch_circle,
+        "pitch_circle": construction.first(),
+        "construction": construction,
         "curves": drawn_curves,
     });
     r.run("storage.patch", json!({"patch": {"gears": {key(&sketch_id): record}}}))?;
@@ -547,6 +560,41 @@ pub fn build<R: Runner>(r: &mut R, p: &Params, o: &Opts, input: &Value) -> Resul
         }),
     );
     Ok(Value::Object(out))
+}
+
+/// Switch the features after sketch `id` that use a profile of it given by its curves to every
+/// profile of the sketch. They are edited rolled back (the timeline is rolled back to just after
+/// the sketch), so none rebuilds now. Returns where the timeline marker was, to roll forward to
+/// after the redraw, or `None` when nothing needed changing (and nothing was rolled back).
+fn repoint_profiles<R: Runner>(r: &mut R, doc: &Value, id: &Value) -> Result<Option<Value>, String> {
+    let Some(timeline) = doc.get("timeline").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let Some(at) = timeline.iter().position(|f| f.get("id").map(key) == Some(key(id))) else {
+        return Ok(None);
+    };
+    let mut picked = Vec::new();
+    for f in &timeline[at + 1..] {
+        let Some(fid) = f.get("id") else { continue };
+        if f.get("type").and_then(Value::as_str) == Some("Sketch") {
+            continue;
+        }
+        let reply = r.run("timeline.inspect", json!({"feature": fid}))?;
+        let Some(def) = reply.get("definition") else { continue };
+        if def.get("sketch").map(key) == Some(key(id)) && def.pointer("/profiles/loops").is_some() {
+            picked.push(fid.clone());
+        }
+    }
+    if picked.is_empty() {
+        return Ok(None);
+    }
+    let marker = doc.get("marker").cloned().unwrap_or(json!("end"));
+    let marker = if marker.as_u64() == Some(timeline.len() as u64) { json!("end") } else { marker };
+    r.run("timeline.rollback", json!({"position": at + 1}))?;
+    for fid in picked {
+        r.run("timeline.edit", json!({"feature": fid, "set": {"profiles": "all"}}))?;
+    }
+    Ok(Some(marker))
 }
 
 /// A sketch id as a storage key.
@@ -587,7 +635,6 @@ fn draw_outline<R: Runner>(
     r: &mut R,
     p: &Params,
     seed: &gear::Seed,
-    d: &gear::Dims,
     inset_param: &str,
 ) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
@@ -621,28 +668,17 @@ fn draw_outline<R: Runner>(
         all.extend(copies);
         have += k;
     }
-    // Reference circles: base, tip and root.
-    let mut circles = Vec::new();
-    for dia in [d.base_d, d.outer_d, d.root_d] {
-        circles.extend(created(
-            &r.run(
-                "sketch.circle.center",
-                json!({"center": [0.0, 0.0], "diameter": dia, "construction": true}),
-            )?,
-            "curves",
-        ));
-    }
-    // Fix the drawn outline and the reference circles, so the sketch is fully constrained and
-    // nothing can be dragged out of shape: the plugin redraws it whenever the gear changes.
-    let mut fixed = all.clone();
-    fixed.extend(circles.iter().cloned());
-    r.run("sketch.constraint.fix", json!({"entities": fixed, "fixed": true}))?;
-    // their radii, as reference dimensions: they show the sizes but drive nothing
-    for c in &circles {
-        r.run(
-            "sketch.dimension",
-            json!({"entities": [c], "type": "radius", "if_redundant": "driven"}),
-        )?;
+    // Fix the drawn outline, so nothing can be dragged out of shape: the plugin redraws it
+    // whenever the gear changes.
+    r.run("sketch.constraint.fix", json!({"entities": all, "fixed": true}))?;
+    // the root fillet's radius, as a reference dimension on the first tooth: it shows the size
+    // but drives nothing
+    let fillet = seed.segs.iter().position(|s| match s {
+        gear::OSeg::ArcC(c, a, _, _) => ((a[0] - c[0]).hypot(a[1] - c[1]) - seed.root_fillet).abs() < 1e-6,
+        _ => false,
+    });
+    if let Some(i) = fillet {
+        r.run("sketch.dimension", json!({"entities": [all[i]], "type": "radius", "driven": true}))?;
     }
     if p.inset > 0.0 {
         r.run("sketch.construction", json!({"curves": all, "value": true}))?;
@@ -657,9 +693,137 @@ fn draw_outline<R: Runner>(
         all.extend(created(&reply, "curves"));
     }
     // everything drawn here, for the next redraw to delete
-    all.extend(circles);
     Ok(all)
 }
+
+/// A number as an expression writes it: no float noise, no trailing zeros.
+fn num(x: f64) -> String {
+    let s = format!("{:.9}", x);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+/// `k * name`, or just `name` when k is 1.
+fn times(k: f64, name: &str) -> String {
+    if num(k) == "1" { name.into() } else { format!("{} * {name}", num(k)) }
+}
+
+/// The gear's values as the sketch parameters hold them, `<prefix>_<key>`: the module, the angle
+/// between two teeth (which gives the tooth count) and the pressure angle as plain values; the
+/// pitch, base, tip and root radii worked out from them (the profile shift is in the tip and
+/// root). Changed together on a redraw.
+fn construction_values(p: &Params, pn: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
+    let (m, pr) = (pn("module"), pn("pitch_r"));
+    vec![
+        (pn("module"), format!("{} mm", num(p.module))),
+        (pn("tooth_angle"), format!("360 deg / {}", p.teeth)),
+        (pn("pressure_angle"), format!("{} deg", num(p.pressure_angle_deg))),
+        (pr.clone(), format!("{m} * 180 deg / {}", pn("tooth_angle"))),
+        (pn("base_r"), format!("{pr} * cos({})", pn("pressure_angle"))),
+        (pn("tip_r"), format!("{pr} + {}", times(1.0 + p.shift, &m))),
+        (pn("root_r"), format!("{pr} - {}", times(1.25 - p.shift, &m))),
+    ]
+}
+
+/// What each construction parameter is, for its comment in the Parameters window.
+fn construction_comment(key: &str, p: &Params, seed: &gear::Seed) -> String {
+    match key {
+        "module" => format!(
+            "Module. Profile shift {}, root fillet {} mm, flank tolerance {} mm. Run the plugin on the gear to change these",
+            num(p.shift),
+            num(seed.root_fillet),
+            num(p.tolerance)
+        ),
+        "tooth_angle" => format!("Angle between two teeth: {} teeth", p.teeth),
+        "pressure_angle" => "Pressure angle".into(),
+        "pitch_r" => "Pitch radius: module × teeth / 2".into(),
+        "base_r" => "Base circle radius".into(),
+        "tip_r" => "Tip (outside) radius".into(),
+        _ => "Root radius".into(),
+    }
+}
+
+/// The gear's construction: the pitch, base, tip and root circles, a line from the centre to
+/// the pitch point, one a tooth further round, one to the base circle at the pressure angle and
+/// the module laid off past the pitch point. Their dimensions hold the gear's values as sketch
+/// parameters (see [`construction_values`]); they are dimensioned, not fixed, so the sketch stays
+/// fully constrained. `pitch` is a pitch circle already there, with its radius parameter.
+/// Returns every curve drawn, the pitch circle first.
+fn draw_construction<R: Runner>(
+    r: &mut R,
+    p: &Params,
+    d: &gear::Dims,
+    seed: &gear::Seed,
+    pn: &dyn Fn(&str) -> String,
+    pitch: Option<String>,
+) -> Result<Vec<String>, String> {
+    let circle = |r: &mut R, dia: f64| -> Result<String, String> {
+        let reply = r.run(
+            "sketch.circle.center",
+            json!({"center": [0.0, 0.0], "diameter": dia, "construction": true}),
+        )?;
+        created(&reply, "curves").into_iter().next().ok_or_else(|| "no circle drawn".to_string())
+    };
+    let line = |r: &mut R, pts: Value| -> Result<String, String> {
+        let reply = r.run("sketch.line", json!({"points": pts, "construction": true}))?;
+        created(&reply, "curves").into_iter().next().ok_or_else(|| "no line drawn".to_string())
+    };
+    let had_pitch = pitch.is_some();
+    let pc = match pitch {
+        Some(c) => c,
+        None => circle(r, d.pitch_d)?,
+    };
+    let (bc, tc, rc) = (circle(r, d.base_d)?, circle(r, d.outer_d)?, circle(r, d.root_d)?);
+    let rp = d.pitch_d / 2.0;
+    let rb = d.base_d / 2.0;
+    let tooth = (360.0 / p.teeth as f64).to_radians();
+    let pa = p.pressure_angle_deg.to_radians();
+    // centre to the pitch point, along x
+    let lp = line(r, json!([[0.0, 0.0], [rp, 0.0]]))?;
+    r.run("sketch.constraint.horizontal_vertical", json!({"line": lp, "mode": "horizontal"}))?;
+    r.run("sketch.constraint.coincident", json!({"a": format!("{lp}.end"), "b": pc}))?;
+    // a tooth further round
+    let lt = line(r, json!([[0.0, 0.0], [rp * tooth.cos(), rp * tooth.sin()]]))?;
+    r.run("sketch.constraint.coincident", json!({"a": format!("{lt}.end"), "b": pc}))?;
+    // to the base circle, where the line of action through the pitch point touches it
+    let la = line(r, json!([[0.0, 0.0], [rb * pa.cos(), -rb * pa.sin()]]))?;
+    r.run("sketch.constraint.coincident", json!({"a": format!("{la}.end"), "b": bc}))?;
+    // the module, past the pitch point
+    let lm = line(r, json!([format!("{lp}.end"), [rp + p.module, 0.0]]))?;
+    r.run("sketch.constraint.collinear", json!({"a": lm, "b": lp}))?;
+
+    let values: std::collections::HashMap<String, String> = construction_values(p, pn).into_iter().collect();
+    let dim = |r: &mut R, key: &str, ents: Value, ty: Option<&str>| -> Result<(), String> {
+        let name = pn(key);
+        let mut a = json!({"entities": ents, "value": values[&name]});
+        if let Some(t) = ty {
+            a["type"] = json!(t);
+        }
+        let reply = r.run("sketch.dimension", a)?;
+        if let Some(q) = reply.get("param").and_then(Value::as_str) {
+            rename(r, q, &name)?;
+        }
+        Ok(())
+    };
+    dim(r, "module", json!([lm]), None)?;
+    dim(r, "tooth_angle", json!([lp, lt]), Some("angle"))?;
+    dim(r, "pressure_angle", json!([lp, la]), Some("angle"))?;
+    if had_pitch {
+        r.run("parameters.change", json!({"name": pn("pitch_r"), "expression": values[&pn("pitch_r")]}))?;
+    } else {
+        dim(r, "pitch_r", json!([pc]), Some("radius"))?;
+    }
+    dim(r, "base_r", json!([bc]), Some("radius"))?;
+    dim(r, "tip_r", json!([tc]), Some("radius"))?;
+    dim(r, "root_r", json!([rc]), Some("radius"))?;
+    for k in CONSTRUCTION_KEYS {
+        r.run("parameters.comment", json!({"name": pn(k), "comment": construction_comment(k, p, seed)}))?;
+    }
+    Ok(vec![pc, bc, tc, rc, lp, lt, la, lm])
+}
+
+/// The keys of the construction's sketch parameters, `<name>_<key>`.
+const CONSTRUCTION_KEYS: [&str; 7] = ["module", "tooth_angle", "pressure_angle", "pitch_r", "base_r", "tip_r", "root_r"];
 
 /// The schema default of a field, where the dialog starts before anything is filled in.
 fn schema_default(field: &str) -> Option<Value> {
@@ -770,6 +934,20 @@ pub fn dialog_patches<R: Runner>(r: &mut R, entry: &str, values: &Value) -> Valu
             }
             if let Some(v) = get("inset") {
                 fill.insert("inset".into(), json!(v));
+            }
+            // the sizes, as the sketch parameters hold them
+            let teeth = get("tooth_angle").filter(|a| *a > 0.0).map(|a| (360.0 / a).round());
+            if let Some(z) = teeth {
+                fill.insert("teeth".into(), json!(z as u64));
+            }
+            if let Some(m) = get("module").filter(|m| *m > 0.0) {
+                fill.insert("module".into(), json!(m));
+                if let Some(z) = teeth {
+                    fill.insert("pitch_diameter".into(), json!(m * z));
+                }
+            }
+            if let Some(a) = get("pressure_angle") {
+                fill.insert("pressure_angle".into(), json!(a));
             }
         }
         for (k, v) in fill {
@@ -1037,6 +1215,22 @@ mod tests {
         assert_eq!(remembered_params(&parse_params(&v), &v)["root_fillet_radius"], json!(0.0));
         let v = json!({"module": 2, "teeth": 20, "root_fillet_radius": 0.9});
         assert_eq!(remembered_params(&parse_params(&v), &v)["root_fillet_radius"], json!(0.9));
+    }
+
+    #[test]
+    fn construction_expressions() {
+        let p = Params { module: 1.5, teeth: 128, shift: 0.2, pressure_angle_deg: 20.0, ..Params::default() };
+        let pn = |k: &str| format!("g_{k}");
+        let v: std::collections::HashMap<_, _> = construction_values(&p, &pn).into_iter().collect();
+        assert_eq!(v["g_module"], "1.5 mm");
+        assert_eq!(v["g_tooth_angle"], "360 deg / 128");
+        assert_eq!(v["g_pitch_r"], "g_module * 180 deg / g_tooth_angle");
+        assert_eq!(v["g_tip_r"], "g_pitch_r + 1.2 * g_module");
+        assert_eq!(v["g_root_r"], "g_pitch_r - 1.05 * g_module");
+        let p = Params { shift: 0.0, ..p };
+        let v: std::collections::HashMap<_, _> = construction_values(&p, &pn).into_iter().collect();
+        assert_eq!(v["g_tip_r"], "g_pitch_r + g_module");
+        assert_eq!(num(0.1 + 0.2), "0.3");
     }
 
     #[test]

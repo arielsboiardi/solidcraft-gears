@@ -49,18 +49,28 @@ In the dialog, *Size by* picks which of module and pitch diameter you type; the 
 
 The gear sits on the XY plane, centred on the origin, extruded up along +Z. The reply gives the pitch, base, outer and root diameters.
 
-**Parameters.** The plugin writes no user parameters. What you can change afterwards without the plugin, or use in your own expressions, lives with the gear's own sketch and features:
+**Parameters.** The plugin writes no user parameters. The gear's values are parameters of its own sketch and features, in the Parameters window under the sketch, each with a comment saying what it is:
 
 | Parameter | Where | What |
 |---|---|---|
-| `<name>_pitch_r` | the sketch's pitch circle | Pitch radius. Use it in expressions (a helical twist, a mating gear's centre distance); the plugin sets it, editing it moves only that circle |
+| `<name>_module` | the module, laid off past the pitch point | Module. Its comment also gives the profile shift, root fillet and flank tolerance |
+| `<name>_tooth_angle` | the angle between the line to the pitch point and the next tooth's | `360 deg / <teeth>`, so it shows the tooth count |
+| `<name>_pressure_angle` | the angle between the line to the pitch point and the line to the base circle | Pressure angle |
+| `<name>_pitch_r` | the pitch circle | `<name>_module * 180 deg / <name>_tooth_angle` (m z / 2) |
+| `<name>_base_r` | the base circle | `<name>_pitch_r * cos(<name>_pressure_angle)` |
+| `<name>_tip_r` | the tip circle | `<name>_pitch_r + (1 + x) * <name>_module` |
+| `<name>_root_r` | the root circle | `<name>_pitch_r - (1.25 - x) * <name>_module` |
 | `<name>_inset` | the sketch's offset | The inset, when there is one. Editing it changes the clearance |
 | `<name>_face_width` | the extrude (`make-gear`) | The face width; the bore's depth follows it |
 | `<name>_bore_r` | the bore (`make-gear`) | The bore's radius |
 
-The sketch also shows the base, tip and root circles with reference dimensions, which show their radii but drive nothing. Every curve the plugin draws is fixed, so the sketch is fully constrained (no degrees of freedom left) and nothing can be dragged out of shape; the pitch circle is held by `<name>_pitch_r`, and the inset outline by its offset. Everything else (tooth count, module, pressure angle, shift, fillet) shapes the teeth themselves and changes only through the plugin.
+Use them in your own expressions: a helical twist, a mating gear's centre distance (`a_pitch_r + b_pitch_r`), a feature placed at the root circle. The first seven record the gear and move only its construction geometry: the teeth are fixed curves, so to change the teeth run the plugin on the gear. Its dialog starts from these parameters, so a value edited in the Parameters window is what the dialog proposes. The root fillet carries a reference dimension, which shows its radius but drives nothing.
+
+The sketch is fully constrained (no degrees of freedom left): the teeth are fixed, the construction circles and lines are held by the dimensions above, and the inset outline by its offset.
 
 **Changing a gear.** Select the gear (its body, or a curve or profile of its sketch) and open the same command: *Gear to change* takes the selection and the form fills in that gear's settings, the face width, bore and inset as they are now in the design. Change what you like and Run: the gear is redrawn in place under its name, so its features, and the features you built on them, rebuild with the new gear. Running with the name of an existing gear does the same from a script; a script that passes `gear` gets that gear's remembered settings for the fields it leaves out. The settings are kept in the design (plugin storage), so this works after saving and reopening. To make a new gear from the form of an old one, give it a new name.
+
+A feature you made on the gear's profile by clicking it in the sketch (an extrude, a sweep) holds that profile as the exact curves round it, and a redraw draws new curves. So before redrawing, the plugin switches such a feature to every profile of the sketch (the gear's sketch has one), which follows every redraw. It does this while those features are rolled back, so nothing rebuilds twice. References to single curves or edges (a sweep path along a tooth, an edge fillet) are not repointed and need reselecting.
 
 From the command line, with a `solidcraft-cli` that has the plugin host:
 
@@ -102,11 +112,11 @@ The sweeps are fast because there are no per-tooth booleans: one closed outline 
 | `plane` | XY | Plane of a new sketch; an existing one keeps its plane |
 | `root_fillet_radius`, `inset`, `flank_tolerance` | 0, 0, 0.001 | As for `make-gear` |
 
-The sketch parameters `<name>_pitch_r` and `<name>_inset` are as for `make-gear`. A helical twist over a face width b at helix angle β is, for example, `b * tan(beta) / gear_pitch_r * 1 rad`, and it follows the gear when you redraw it.
+The sketch parameters (`<name>_module`, `<name>_pitch_r`, `<name>_inset` and the rest) are as for `make-gear`. A helical twist over a face width b at helix angle β is, for example, `b * tan(beta) / gear_pitch_r * 1 rad`, and it follows the gear when you redraw it.
 
 **Changing the gear.** Pick the outline in *Gear to change*, or run `gear-outline` again with the same `name` and new values. It does not make a new sketch: it opens the existing one, clears it and redraws it, keeping the pitch circle and its parameter (it deletes exactly what it drew last time, as remembered with the gear), so the extrude or sweeps you built on it rebuild with the new gear. Both entries redraw this way. A few things to know:
 
-- The plugin owns that sketch. Anything you draw in it yourself is deleted on the next run, so put a bore, keyway or spokes in a sketch or feature of their own (`<name>_pitch_r` helps place them).
+- The plugin owns that sketch and redraws its teeth on every run, so put a bore, keyway or spokes in a sketch or feature of their own (`<name>_root_r` and `<name>_pitch_r` help place them).
 - The outline has no bore on purpose. A second region would make the features on it refer to its curves one by one, and those references break when the sketch is redrawn.
 - A plugin may run for at most 30 s, and that includes rebuilding what comes after the sketch. When those features took long last time (more than about 15 s, scaled up when the tooth count grows), the plugin finishes the sketch without rebuilding them and says so in its reply (`rebuild_deferred`). Roll the timeline to the end to rebuild them. A herringbone joined from two 128-tooth sweeps takes this path.
 - Features that pick individual faces or edges of the teeth (a tip chamfer, say) may not survive a change of tooth count.
@@ -147,7 +157,7 @@ Not modelled: undercut for very small tooth counts (hence the minimum of 8), bac
 
 `cargo test` checks the math (diameters, tooth thickness at the pitch circle, that the profile closes up). `tests/cli_test.py` runs the built plugin through `solidcraft-cli`, saves each design, and measures the result: one closed solid, the tooth count from the number of tip faces, the outer diameter from the largest cylinder, the bore, the face width, and the pitch diameter by cutting a thin ring around d = m z out of the gear and checking that the teeth fill the share of it that the tooth thickness says they should (half, with no shift).
 
-`tests/outline_test.py` does the same for `gear-outline`: it draws an outline, extrudes it, measures the gear (tooth count, tip diameter, the share of the pitch ring the teeth fill), then runs the entry again with another tooth count and checks that the same extrude now gives the new gear, that the timeline is unchanged and that the parameters followed. It also builds the herringbone (two twisted sweeps and a join) at 80 teeth, redraws it at 128 and checks the rebuilt gear. Further cases cover sizing by pitch diameter, a root fillet of a given radius, the sketch parameters and reference dimensions (and no user parameters), `make-gear` with all the options and then changed in place by name (same features, bore suppressed, settings remembered), and the inset: tips and roots moved in by it, the true outline kept as construction, the offset following `gear_inset`, and a redraw with another inset and with none.
+`tests/outline_test.py` does the same for `gear-outline`: it draws an outline, extrudes it, measures the gear (tooth count, tip diameter, the share of the pitch ring the teeth fill), then runs the entry again with another tooth count and checks that the same extrude now gives the new gear, that the timeline is unchanged and that the parameters followed. It also builds the herringbone (two twisted sweeps and a join) at 80 teeth, redraws it at 128 and checks the rebuilt gear. Further cases cover sizing by pitch diameter, a root fillet of a given radius, the sketch parameters (module, tooth and pressure angles, pitch, base, tip and root radii) and the fillet's reference dimension (and no user parameters), `make-gear` with all the options and then changed in place by name (same features, bore suppressed, settings remembered), and the inset: tips and roots moved in by it, the true outline kept as construction, the offset following `gear_inset`, and a redraw with another inset and with none.
 
 ```
 ./build.sh

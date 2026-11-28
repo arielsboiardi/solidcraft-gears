@@ -1,8 +1,8 @@
 {
   "id": "solidcraft-gears",
   "name": "Gears",
-  "version": "0.5.0",
-  "description": "Involute spur gears: module or pitch diameter, teeth, pressure angle, profile shift, root fillet and inset. Draws the whole outline in one sketch and extrudes it, or stops at the outline for you to build on, redrawn in place.",
+  "version": "0.6.0",
+  "description": "Involute spur gears, sized by module or pitch diameter, with pressure angle, profile shift, root fillet and inset. Makes a finished gear, or only its outline sketch to extrude or sweep yourself. Select a gear to change it in place.",
   "capabilities": [
     "commands@0.1",
     "dialog@0.1",
@@ -17,7 +17,7 @@
         "dialog_hook": true,
         "input_schema": {
           "title": "Solid spur gear",
-          "description": "A finished spur gear: the outline sketch, one extrude and the bore, as editable features. Select a gear first to change it",
+          "description": "A finished gear: the outline sketch, one extrude and an optional bore, as ordinary editable features. Select a gear first to change it",
           "type": "object",
           "required": [
             "teeth"
@@ -26,7 +26,7 @@
             "gear": {
               "type": "array",
               "title": "Gear to change",
-              "description": "Pick a gear made with this command (its body, or a curve or profile of its sketch) and the form fills in its settings; Run then changes it in place. Leave empty for a new gear.",
+              "description": "A gear made with this command: its body, or a curve or profile of its sketch. The form fills in its settings and Run changes it in place. Leave empty for a new gear",
               "maxItems": 1,
               "x-solidcraft-selection": {
                 "version": 1,
@@ -40,7 +40,7 @@
             "size_by": {
               "type": "string",
               "title": "Size by",
-              "description": "Give the gear's size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
+              "description": "Give the size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
               "default": "module",
               "oneOf": [
                 {
@@ -56,7 +56,7 @@
             "module": {
               "type": "number",
               "title": "Module",
-              "description": "Module m. Pitch diameter = module x teeth",
+              "description": "Module m; pitch diameter = m × teeth",
               "default": 2,
               "minimum": 0.1,
               "maximum": 100,
@@ -69,7 +69,7 @@
             "pitch_diameter": {
               "type": "number",
               "title": "Pitch diameter",
-              "description": "Pitch diameter d. Module = pitch diameter / teeth",
+              "description": "Pitch diameter d; module = d / teeth",
               "default": 40,
               "minimum": 0.8,
               "maximum": 20000,
@@ -82,7 +82,7 @@
             "teeth": {
               "type": "integer",
               "title": "Teeth",
-              "description": "Number of teeth",
+              "description": "Number of teeth, 8 to 200",
               "default": 20,
               "minimum": 8,
               "maximum": 200
@@ -90,7 +90,7 @@
             "face_width": {
               "type": "number",
               "title": "Face width",
-              "description": "Gear thickness",
+              "description": "Thickness of the gear; edit it later as <name>_face_width",
               "default": 10,
               "minimum": 0.1,
               "maximum": 1000,
@@ -99,7 +99,7 @@
             "bore_diameter": {
               "type": "number",
               "title": "Bore diameter",
-              "description": "Centre hole diameter, 0 for none",
+              "description": "Centre hole, 0 for none; edit it later as <name>_bore_r",
               "default": 0,
               "minimum": 0,
               "maximum": 1000,
@@ -108,7 +108,7 @@
             "pressure_angle": {
               "type": "number",
               "title": "Pressure angle",
-              "description": "Pressure angle of the tooth flanks",
+              "description": "Pressure angle of the flanks, 10° to 30°; 20° is standard",
               "default": 20,
               "minimum": 10,
               "maximum": 30,
@@ -117,7 +117,7 @@
             "profile_shift": {
               "type": "number",
               "title": "Profile shift",
-              "description": "Profile shift coefficient x; outer diameter = module x (teeth + 2 + 2x)",
+              "description": "Profile shift coefficient x, −1 to 1. Positive makes stronger, wider-based teeth; outer diameter = m × (teeth + 2 + 2x)",
               "default": 0,
               "minimum": -1,
               "maximum": 1
@@ -125,13 +125,13 @@
             "name": {
               "type": "string",
               "title": "Name",
-              "description": "Names the gear: its sketch '<name> profile', extrude and body '<name>', bore '<name> bore', and the parameters '<name>_pitch_r', '<name>_face_width', '<name>_bore_r' and '<name>_inset'. With a gear selected the dialog fills in its settings, and Run changes that gear in place; give a new name for a new gear.",
+              "description": "Letters, digits and _. Names the sketch '<name> profile', the extrude, body and bore, and the parameters <name>_module, <name>_pitch_r, <name>_face_width and the rest. A new name makes a new gear",
               "default": "gear"
             },
             "root_fillet_radius": {
               "type": "number",
               "title": "Root fillet radius",
-              "description": "Radius of the fillet between flank and root circle. The dialog shows the standard 0.3 x module (smaller when the gap is narrow) until you type one; 0 also means standard",
+              "description": "Fillet between flank and root circle. Shows the standard 0.3 × module (less where the gap is narrow) until you type one; 0 also means standard",
               "default": 0,
               "minimum": 0,
               "maximum": 100,
@@ -141,7 +141,7 @@
             "inset": {
               "type": "number",
               "title": "Inset",
-              "description": "The profile is the outline offset inwards by this much, e.g. a clearance for printing; the true outline stays in the sketch as construction, and the offset is a dimension you can edit there. 0 for none; at most 0.2 x module",
+              "description": "Moves the whole outline inwards by this much, e.g. a clearance for 3D printing. The true outline stays as construction; edit the inset later as <name>_inset. At most 0.2 × module",
               "default": 0,
               "minimum": 0,
               "maximum": 20,
@@ -150,7 +150,7 @@
             "flank_tolerance": {
               "type": "number",
               "title": "Flank tolerance",
-              "description": "Largest distance between the drawn flank arcs and the true involute. Larger is fewer arcs: lighter sketches and faster solids",
+              "description": "Largest distance between the flank arcs and the true involute. Larger means fewer arcs: lighter sketches, faster solids",
               "default": 0.001,
               "minimum": 1e-05,
               "maximum": 0.05,
@@ -175,7 +175,7 @@
         "job": true,
         "input_schema": {
           "title": "Gear outline sketch",
-          "description": "Only the gear outline, to extrude or sweep yourself. Select an outline first to change it",
+          "description": "Only the gear's outline sketch, to extrude or sweep yourself (e.g. helical or herringbone). Select an outline first to change it",
           "type": "object",
           "required": [
             "teeth"
@@ -184,7 +184,7 @@
             "gear": {
               "type": "array",
               "title": "Gear to change",
-              "description": "Pick a gear made with this command (a curve or profile of its outline sketch) and the form fills in its settings; Run then changes it in place. Leave empty for a new gear.",
+              "description": "An outline made with this command: a curve or profile of its sketch. The form fills in its settings and Run redraws it in place. Leave empty for a new outline",
               "maxItems": 1,
               "x-solidcraft-selection": {
                 "version": 1,
@@ -197,7 +197,7 @@
             "size_by": {
               "type": "string",
               "title": "Size by",
-              "description": "Give the gear's size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
+              "description": "Give the size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
               "default": "module",
               "oneOf": [
                 {
@@ -213,7 +213,7 @@
             "module": {
               "type": "number",
               "title": "Module",
-              "description": "Module m. Pitch diameter = module x teeth",
+              "description": "Module m; pitch diameter = m × teeth",
               "default": 2,
               "minimum": 0.1,
               "maximum": 100,
@@ -226,7 +226,7 @@
             "pitch_diameter": {
               "type": "number",
               "title": "Pitch diameter",
-              "description": "Pitch diameter d. Module = pitch diameter / teeth",
+              "description": "Pitch diameter d; module = d / teeth",
               "default": 40,
               "minimum": 0.8,
               "maximum": 20000,
@@ -239,7 +239,7 @@
             "teeth": {
               "type": "integer",
               "title": "Teeth",
-              "description": "Number of teeth",
+              "description": "Number of teeth, 8 to 200",
               "default": 20,
               "minimum": 8,
               "maximum": 200
@@ -247,7 +247,7 @@
             "pressure_angle": {
               "type": "number",
               "title": "Pressure angle",
-              "description": "Pressure angle of the tooth flanks",
+              "description": "Pressure angle of the flanks, 10° to 30°; 20° is standard",
               "default": 20,
               "minimum": 10,
               "maximum": 30,
@@ -256,7 +256,7 @@
             "profile_shift": {
               "type": "number",
               "title": "Profile shift",
-              "description": "Profile shift coefficient x; outer diameter = module x (teeth + 2 + 2x)",
+              "description": "Profile shift coefficient x, −1 to 1. Positive makes stronger, wider-based teeth; outer diameter = m × (teeth + 2 + 2x)",
               "default": 0,
               "minimum": -1,
               "maximum": 1
@@ -264,7 +264,7 @@
             "name": {
               "type": "string",
               "title": "Name",
-              "description": "Letters, digits and _. Names the sketch '<name> outline' and the parameters '<name>_pitch_r' and '<name>_inset'. With an outline selected the dialog fills in its settings, and Run redraws it in place.",
+              "description": "Letters, digits and _. Names the sketch '<name> outline' and its parameters <name>_module, <name>_pitch_r and the rest. A new name makes a new outline",
               "default": "gear"
             },
             "plane": {
@@ -281,7 +281,7 @@
             "root_fillet_radius": {
               "type": "number",
               "title": "Root fillet radius",
-              "description": "Radius of the fillet between flank and root circle. The dialog shows the standard 0.3 x module (smaller when the gap is narrow) until you type one; 0 also means standard",
+              "description": "Fillet between flank and root circle. Shows the standard 0.3 × module (less where the gap is narrow) until you type one; 0 also means standard",
               "default": 0,
               "minimum": 0,
               "maximum": 100,
@@ -291,7 +291,7 @@
             "inset": {
               "type": "number",
               "title": "Inset",
-              "description": "The profile is the outline offset inwards by this much, e.g. a clearance for printing; the true outline stays in the sketch as construction, and the offset follows the parameter <name>_inset. 0 for none; at most 0.2 x module",
+              "description": "Moves the whole outline inwards by this much, e.g. a clearance for 3D printing. The true outline stays as construction; edit the inset later as <name>_inset. At most 0.2 × module",
               "default": 0,
               "minimum": 0,
               "maximum": 20,
@@ -300,7 +300,7 @@
             "flank_tolerance": {
               "type": "number",
               "title": "Flank tolerance",
-              "description": "Largest distance between the drawn flank arcs and the true involute. Larger is fewer arcs: lighter sketches and faster solids",
+              "description": "Largest distance between the flank arcs and the true involute. Larger means fewer arcs: lighter sketches, faster solids",
               "default": 0.001,
               "minimum": 1e-05,
               "maximum": 0.05,
@@ -352,10 +352,16 @@
       "parameters.delete",
       "sketch.dimension",
       "timeline.inspect",
+      "timeline.edit",
+      "timeline.rollback",
       "timeline.suppress",
       "storage.get",
       "storage.patch",
-      "sketch.constraint.fix"
+      "sketch.constraint.fix",
+      "parameters.comment",
+      "sketch.constraint.collinear",
+      "sketch.constraint.coincident",
+      "sketch.constraint.horizontal_vertical"
     ],
     "limits": {
       "fuel": 200000000,

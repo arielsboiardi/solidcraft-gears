@@ -101,6 +101,18 @@ def inspect_steps(name):
     ]
 
 
+def sketch_params(label, name, p, params):
+    """The gear's values as sketch parameters: module, tooth angle, pressure angle, and the
+    pitch, base, tip and root radii."""
+    m, z, x = mod(p), p["teeth"], p.get("profile_shift", 0)
+    pa = p.get("pressure_angle", 20)
+    want = {"module": m, "tooth_angle": 360 / z, "pressure_angle": pa, "pitch_r": m * z / 2,
+            "base_r": m * z * math.cos(math.radians(pa)) / 2,
+            "tip_r": m * (z + 2 + 2 * x) / 2, "root_r": m * (z - 2.5 + 2 * x) / 2}
+    bad = {k: (params.get(f"{name}_{k}"), v) for k, v in want.items() if abs(params.get(f"{name}_{k}", -1) - v) > 1e-9}
+    check(f"{label}: sketch parameters {', '.join(want)}", not bad, str(bad))
+
+
 def case(label, first, second):
     name = first.get("name", "gear")
     design = os.path.join(TMP, label.replace(" ", "_") + ".sc")
@@ -118,11 +130,9 @@ def case(label, first, second):
     check(f"{label}: sketch parameter {name}_pitch_r", abs(params.get(f"{name}_pitch_r", 0) - mod(first) * first["teeth"] / 2) < 1e-9, str(params))
     check(f"{label}: sketch fully constrained", sk["dof"] == 0, f"dof {sk['dof']}")
     check(f"{label}: no user parameters", not any(q["source"] == "user" for q in res[5]["parameters"]), str([q["name"] for q in res[5]["parameters"] if q["source"] == "user"]))
-    ref = sorted(k["value"] for k in sk["constraints"] if k.get("type") == "radius" and not k.get("param"))
-    m1, z1, x1 = mod(first), first["teeth"], first.get("profile_shift", 0)
-    base = m1 * z1 * math.cos(math.radians(first.get("pressure_angle", 20))) / 2
-    want = sorted([base, m1 * (z1 + 2 + 2 * x1) / 2, m1 * (z1 - 2.5 + 2 * x1) / 2])
-    check(f"{label}: reference radii for base, tip and root", len(ref) == 3 and all(abs(a - b) < 1e-9 for a, b in zip(ref, want)), f"{ref} vs {want}")
+    sketch_params(label, name, first, params)
+    ref = [k["value"] for k in sk["constraints"] if k.get("type") == "radius" and not k.get("param")]
+    check(f"{label}: reference radius on the root fillet", len(ref) == 1 and abs(ref[0] - reply["root_fillet_radius"]) < 1e-9, f"{ref} vs {reply['root_fillet_radius']}")
     timeline = [f["name"] for f in res[6]["timeline"]]
     if first.get("root_fillet_radius"):
         fr = first["root_fillet_radius"]
@@ -141,13 +151,14 @@ def case(label, first, second):
     measure_gear(label + " redrawn", second, res2[1], faces2)
     params2 = {q["name"]: q["value"] for q in res2[4]["parameters"]}
     check(f"{label} redrawn: {name}_pitch_r = {mod(second) * second['teeth'] / 2:g}", abs(params2.get(f"{name}_pitch_r", 0) - mod(second) * second["teeth"] / 2) < 1e-9, str(params2.get(f"{name}_pitch_r")))
+    sketch_params(label + " redrawn", name, second, params2)
     check(f"{label} redrawn: sketch fully constrained", res2[3]["dof"] == 0, f"dof {res2[3]['dof']}")
     sk2 = res2[3]
     drawn = [c for c in sk2["curves"] if not c["construction"]]
     constr = [c for c in sk2["curves"] if c["construction"]]
     per = 2 + 2 * res2[0]["flank_arcs"] + 2 + (2 if any(c["type"] == "line" for c in drawn) else 0)
-    check(f"{label} redrawn: only the new outline in the sketch", len(drawn) == per * second["teeth"] and len(constr) == 4,
-          f"{len(drawn)} curves, {len(constr)} construction; expected {per * second['teeth']} and 4 (pitch, base, tip, root)")
+    check(f"{label} redrawn: only the new outline in the sketch", len(drawn) == per * second["teeth"] and len(constr) == 8,
+          f"{len(drawn)} curves, {len(constr)} construction; expected {per * second['teeth']} and 8 (4 circles, 4 lines)")
     check(f"{label} redrawn: one profile", len(sk2["profiles"]) == 1, f"{len(sk2['profiles'])}")
     print(f"     redraw {secs2:.1f} s")
     pitch_check(label + " redrawn", second, design + ".2.sc")
@@ -227,7 +238,7 @@ def inset(label, z=40, m=2, d=0.1):
     sk = res[3]
     constr = [c for c in sk["curves"] if c["construction"]]
     drawn = [c for c in sk["curves"] if not c["construction"]]
-    check(f"{label}: true outline kept as construction", len(constr) == len(drawn) + 4, f"{len(constr)} construction, {len(drawn)} drawn")
+    check(f"{label}: true outline kept as construction", len(constr) == len(drawn) + 8, f"{len(constr)} construction, {len(drawn)} drawn")
     check(f"{label}: one profile", len(sk["profiles"]) == 1)
     rs2 = radii(res[5])
     check(f"{label}: gear_inset {2*d} moves the tips to {ra - 2*d}", count(rs2, ra - 2 * d) == z, f"{count(rs2, ra - 2*d)}")
@@ -247,7 +258,7 @@ def inset(label, z=40, m=2, d=0.1):
                   {"command": "sketch.inspect", "params": {"sketch": "gear outline"}}], inp=design + ".2.sc")
     rs = radii(res[1])
     constr = [c for c in res[2]["curves"] if c["construction"]]
-    check(f"{label} inset 0: tips back at {ra2}, only pitch, base, tip and root circles as construction", count(rs, ra2) == z2 and len(constr) == 4, f"{count(rs, ra2)}, {len(constr)}")
+    check(f"{label} inset 0: tips back at {ra2}, only the gear's construction left", count(rs, ra2) == z2 and len(constr) == 8, f"{count(rs, ra2)}, {len(constr)}")
 
 
 def make_gear_options(label):
@@ -288,7 +299,38 @@ def make_gear_options(label):
     check(f"{label} changed: settings remembered", len(rec) == 1 and rec[0]["params"]["teeth"] == 30 and rec[0]["params"]["root_fillet_radius"] == 0, str(rec))
 
 
+def picked_profile(label):
+    """Features made on a profile picked in the app (which holds it as the exact curves round
+    it): an extrude and a twisted sweep. A redraw with another tooth count and an inset draws
+    new curves, so the plugin switches them to every profile of the sketch; both follow, and a
+    feature after them rebuilds."""
+    z1, z2, m, h = 20, 30, 2, 8
+    steps = [outline(dict(teeth=z1, module=m)),
+             {"command": "solid.extrude", "params": {"distance": FW, "sketch": "gear outline", "profiles": [0], "exact_regions": True, "name": "E"}},
+             {"command": "sketch.create", "params": {"plane": "XZ", "name": "path"}},
+             {"command": "sketch.line", "params": {"points": [[0, 0], [0, -h]]}},
+             {"command": "sketch.finish", "params": {}},
+             {"command": "solid.sweep", "params": {"sketch": "gear outline", "profiles": [0], "exact_regions": True, "path_sketch": "path",
+                                                   "path": ["l1"], "twist": "10 deg", "operation": "new", "name": "S"}},
+             {"command": "solid.box", "params": {"length": 5, "width": 5, "height": 5, "name": "Later"}},
+             outline(dict(teeth=z2, module=m, inset=0.1)),
+             {"command": "timeline.inspect", "params": {"feature": "E"}},
+             {"command": "document.inspect", "params": {"bodies": False, "sketches": False, "measure": False, "timeline": "summary"}},
+             {"command": "inspect.measure", "params": {}}]
+    res, secs = run(steps)
+    check(f"{label}: redraw under picked profiles runs", res[7].get("regenerated") is True, json.dumps(res[7])[:200])
+    check(f"{label}: extrude now takes every profile", res[8]["definition"]["profiles"] == {"type": "all"}, json.dumps(res[8]["definition"]["profiles"])[:100])
+    tl = res[9]["timeline"]
+    check(f"{label}: timeline rolled to the end, no errors", res[9]["marker"] == len(tl) and not any(f.get("error") or f.get("rolled_back") for f in tl), str(tl))
+    vols = {b["name"]: b["volume_mm3"] for b in res[10]["bodies"]}
+    e, sw = vols.get("Body1", 0), vols.get("Body2", 0)
+    check(f"{label}: sweep is {h}/{FW} of the extrude", abs(sw / e - h / FW) < 1e-3 if e else False, f"{e} {sw}")
+    check(f"{label}: extrude is the {z2}-tooth gear", abs(e - FW * math.pi * (m * z2 / 2) ** 2 * 0.97) < 0.05 * e, f"{e}")
+    print(f"     {secs:.1f} s")
+
+
 make_gear_options("make-gear options")
+picked_profile("picked profile")
 inset("inset z40 m2")
 case("z128 by pitch diameter", dict(size_by="pitch_diameter", pitch_diameter=256, teeth=128), dict(teeth=100))
 case("z30 m2 fillet 1", dict(module=2, teeth=30, root_fillet_radius=1.0), dict(teeth=31))
